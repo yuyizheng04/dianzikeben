@@ -1,6 +1,7 @@
 node_modules/
 data/
 library-data/
+.env
 .DS_Store
 Thumbs.db
 *.log

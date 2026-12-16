@@ -486,6 +486,7 @@
                   ${iconMarkup('scissors', '#fff')} 截取页面
                 </button>
                 <button class="btn" data-preview-book="${b.id}" style="padding:6px 10px;font-size:12px;">预览</button>
+                <button class="btn" data-enhance-book="${b.id}" style="padding:6px 10px;font-size:12px;" title="离线识别模糊文字并以高清矢量中文重绘到 PDF 上">✨ 提高清晰度</button>
                 <button class="btn" data-edit-book="${b.id}" style="padding:6px 10px;font-size:12px;">改信息</button>
                 <a class="btn" href="/api/ebooks/books/${b.id}/file?download=1" style="padding:6px 10px;font-size:12px;">下载</a>
                 <button class="btn btn-danger-soft" data-del-book="${b.id}" style="padding:6px 10px;font-size:12px;">删除</button>
@@ -619,7 +620,22 @@
     elRoot.querySelectorAll('[data-preview-book]').forEach(elNode => {
       elNode.addEventListener('click', () => {
         const book = eb.books.find(b => b.id === Number(elNode.dataset.previewBook));
-        if (book) openPdfPreviewModal(`/api/ebooks/books/${book.id}/file`, book.title, `/api/ebooks/books/${book.id}/file?download=1`);
+        if (book) {
+          const ver = encodeURIComponent(book.file_path || book.updated_at || '');
+          openPdfPreviewModal(
+            `/api/ebooks/books/${book.id}/file?v=${ver}`,
+            book.title,
+            `/api/ebooks/books/${book.id}/file?download=1&v=${ver}`,
+            { kind: 'book', item: book }
+          );
+        }
+      });
+    });
+
+    elRoot.querySelectorAll('[data-enhance-book]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const book = eb.books.find(b => b.id === Number(btn.dataset.enhanceBook));
+        if (book) openPdfEnhanceModal({ kind: 'book', item: book }, 1);
       });
     });
 
@@ -1413,6 +1429,8 @@
                   <button class="btn" data-edit-gen="${item.id}" style="padding:5px 11px;font-size:12px;">✎ 编辑信息</button>
                   <button class="btn btn-danger-soft" data-del-gen="${item.id}" style="padding:5px 11px;font-size:12px;">删除</button>
                   <button class="btn btn-eb" data-erase-gen="${item.id}" style="padding:5px 11px;font-size:12px;" title="打开交互式画布，框选或涂抹擦除 PDF 页面中的图标、水印或多余文字">🧹 编辑擦除</button>
+                  <button class="btn btn-primary-it" data-enhance-gen="${item.id}" style="padding:5px 11px;font-size:12px;" title="识别模糊扫描文字并转为高清矢量文字写回 PDF（支持整页/框选识别与校对）">✨ 提高清晰度</button>
+                  <button class="btn" data-delpages-gen="${item.id}" style="padding:5px 11px;font-size:12px;" title="可视化浏览缩略图并批量删除该 PDF 中的部分页面">✂️ 删减页面</button>
                 </div>
               </article>
             `;
@@ -1523,7 +1541,12 @@
         const item = eb.generated.find(x => x.id === Number(node.dataset.prevGen));
         if (item) {
           const ver = encodeURIComponent(item.file_path || item.updated_at || '');
-          openPdfPreviewModal(`/api/ebooks/generated/${item.id}/file?v=${ver}`, item.title, `/api/ebooks/generated/${item.id}/file?download=1&v=${ver}`);
+          openPdfPreviewModal(
+            `/api/ebooks/generated/${item.id}/file?v=${ver}`,
+            item.title,
+            `/api/ebooks/generated/${item.id}/file?download=1&v=${ver}`,
+            { kind: 'generated', item }
+          );
         }
       });
     });
@@ -1532,6 +1555,20 @@
       btn.addEventListener('click', () => {
         const item = eb.generated.find(x => x.id === Number(btn.dataset.eraseGen));
         if (item) openPdfEraseModal(item);
+      });
+    });
+
+    elRoot.querySelectorAll('[data-enhance-gen]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = eb.generated.find(x => x.id === Number(btn.dataset.enhanceGen));
+        if (item) openPdfEnhanceModal({ kind: 'generated', item }, 1);
+      });
+    });
+
+    elRoot.querySelectorAll('[data-delpages-gen]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = eb.generated.find(x => x.id === Number(btn.dataset.delpagesGen));
+        if (item) openEditBookPagesModal(item, 'generated');
       });
     });
 
@@ -2406,7 +2443,8 @@
   // ==================== 模态弹窗集合 ====================
   function openModal(html, wide = false) {
     const mRoot = document.getElementById('modal-root');
-    mRoot.innerHTML = `<div class="modal-card ${wide ? 'wide' : ''}">${html}</div>`;
+    const sizeCls = wide === 'xl' ? 'xl' : (wide ? 'wide' : '');
+    mRoot.innerHTML = `<div class="modal-card ${sizeCls}">${html}</div>`;
     mRoot.classList.remove('hidden');
     mRoot.onclick = (e) => {
       if (e.target === mRoot) closeModal();
@@ -2436,8 +2474,10 @@
     return ranges.length > 8 ? `${ranges.slice(0, 8).join('、')} 等` : ranges.join('、');
   }
 
-  /** 编辑电子课本页面弹窗：支持缩略图点选 / 按页码范围批量删除部分页面 */
-  async function openEditBookPagesModal(book) {
+  /** 编辑 PDF 页面弹窗（支持原课本与新书库 PDF：缩略图点选 / 按页码范围批量删除部分页面） */
+  async function openEditBookPagesModal(book, kind = 'book') {
+    const isGen = kind === 'generated';
+    const docLabel = isGen ? '新书库 PDF' : '电子课本';
     let totalPages = Math.max(1, book.page_count || 1);
     const perGroup = 12;
     let curGroup = 1;
@@ -2450,7 +2490,7 @@
     openModal(`
       <div class="modal-header">
         <div>
-          <h3 style="font-size:16px;font-weight:800;">编辑电子课本（删除部分页面）· ${esc(book.title)}</h3>
+          <h3 style="font-size:16px;font-weight:800;">编辑${docLabel}（删除部分页面）· ${esc(book.title)}</h3>
           <div id="edp-subtitle" style="font-size:12px;color:var(--text-muted);margin-top:2px;">
             共 ${totalPages} 页 · 点击页面缩略图或输入页码范围标记要删除的页面
           </div>
@@ -2484,7 +2524,7 @@
       </div>
 
       <div id="edp-grid" class="eb-del-grid">
-        <div style="grid-column:1 / -1;color:#94a3b8;padding:48px;text-align:center;">正在加载电子课本页面缩略图...</div>
+        <div style="grid-column:1 / -1;color:#94a3b8;padding:48px;text-align:center;">正在加载${docLabel}页面缩略图...</div>
       </div>
 
       <div style="margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--bg-surface-soft);border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:10px;">
@@ -2492,14 +2532,14 @@
           <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;font-size:13px;">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
               <input type="radio" name="edp-mode" value="overwrite" checked />
-              覆盖更新原电子课本
+              覆盖更新原${docLabel}
             </label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;">
               <input type="radio" name="edp-mode" value="copy" />
-              另存为新电子课本（保留原书）
+              另存为新${docLabel}（保留原文件）
             </label>
           </div>
-          <input id="edp-copy-title" type="text" value="${esc(newTitle)}" placeholder="另存为的新书名" style="display:none;flex:1;min-width:220px;padding:6px 10px;border-radius:9px;border:1.5px solid var(--border-subtle);font-size:12.5px;" />
+          <input id="edp-copy-title" type="text" value="${esc(newTitle)}" placeholder="另存为的新名称" style="display:none;flex:1;min-width:220px;padding:6px 10px;border-radius:9px;border:1.5px solid var(--border-subtle);font-size:12.5px;" />
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
           <div id="edp-del-summary" style="font-size:12.5px;color:var(--text-secondary);">
@@ -2521,8 +2561,15 @@
       </div>
     `, true);
 
-    document.getElementById('edp-close').addEventListener('click', closeModal);
-    document.getElementById('edp-cancel').addEventListener('click', closeModal);
+    const cleanupModal = () => {
+      if (isGen && doc) {
+        try { doc.destroy(); } catch (_) {}
+        doc = null;
+      }
+      closeModal();
+    };
+    document.getElementById('edp-close').addEventListener('click', cleanupModal);
+    document.getElementById('edp-cancel').addEventListener('click', cleanupModal);
     document.getElementById('edp-zoom-close').addEventListener('click', () => {
       document.getElementById('edp-zoom-box').classList.add('hidden');
     });
@@ -2706,8 +2753,8 @@
         return;
       }
       const modeTip = saveMode === 'copy'
-        ? `将另存为新课本「${copyTitleEl.value.trim() || `${book.title}（删页版）`}」`
-        : `将直接覆盖更新原课本《${book.title}》`;
+        ? `将另存为新${docLabel}「${copyTitleEl.value.trim() || `${book.title}（删页版）`}」`
+        : `将直接覆盖更新原${docLabel}《${book.title}》`;
       if (!confirm(`确认删除选中的 ${deletePages.length} 页（保留 ${totalPages - deletePages.length} 页）？\n${modeTip}。`)) {
         return;
       }
@@ -2725,7 +2772,10 @@
           }
         }
 
-        const res = await api(`/api/ebooks/books/${book.id}/delete-pages`, {
+        const endpoint = isGen
+          ? `/api/ebooks/generated/${book.id}/delete-pages`
+          : `/api/ebooks/books/${book.id}/delete-pages`;
+        const res = await api(endpoint, {
           method: 'POST',
           body: JSON.stringify({
             deletePages,
@@ -2735,15 +2785,18 @@
           })
         });
 
-        invalidateBookPdfCache(book.id);
-        if (saveMode === 'overwrite' && eb.extractBookId === book.id) {
-          eb.extractPage = 1;
+        if (!isGen) {
+          invalidateBookPdfCache(book.id);
+          if (saveMode === 'overwrite' && eb.extractBookId === book.id) {
+            eb.extractPage = 1;
+          }
         }
+        const savedObj = isGen ? res.item : res.book;
         await refreshCoreData();
-        closeModal();
+        cleanupModal();
         toastFn(saveMode === 'copy'
-          ? `✓ 已删除 ${res.deletedCount} 页并另存为新课本《${res.book.title}》（共 ${res.keptCount} 页）`
-          : `✓ 已从《${res.book.title}》删除 ${res.deletedCount} 页，剩余 ${res.keptCount} 页（${fmtSize(res.book.file_size)}）`);
+          ? `✓ 已删除 ${res.deletedCount} 页并另存为新${docLabel}《${savedObj.title}》（共 ${res.keptCount} 页）`
+          : `✓ 已从《${savedObj.title}》删除 ${res.deletedCount} 页，剩余 ${res.keptCount} 页（${fmtSize(savedObj.file_size)}）`);
         renderShell();
       } catch (err) {
         toastFn(err.message || '删除页面失败');
@@ -2752,14 +2805,20 @@
     });
 
     try {
-      doc = await loadBookPdfDoc(book.id);
+      if (isGen) {
+        const pdfjs = await getPdfJs();
+        const ver = encodeURIComponent(book.file_path || book.updated_at || '');
+        doc = await pdfjs.getDocument(pdfDocParams(`/api/ebooks/generated/${book.id}/file?v=${ver}`)).promise;
+      } else {
+        doc = await loadBookPdfDoc(book.id);
+      }
       totalPages = doc.numPages || book.page_count || 1;
       document.getElementById('edp-jump-pg').max = totalPages;
       document.getElementById('edp-subtitle').textContent = `共 ${totalPages} 页 · 点击缩略图或输入页码范围标记要删除的页面（点击右上角 🔍 可放大查看）`;
       await renderGroup();
     } catch (err) {
       const grid = document.getElementById('edp-grid');
-      if (grid) grid.innerHTML = `<div style="grid-column:1 / -1;color:#fca5a5;padding:30px;text-align:center;">加载课本失败：${esc(err.message)}</div>`;
+      if (grid) grid.innerHTML = `<div style="grid-column:1 / -1;color:#fca5a5;padding:30px;text-align:center;">加载${docLabel}失败：${esc(err.message)}</div>`;
     }
   }
 
@@ -3030,7 +3089,7 @@
 
       <div id="pfe-viewport" style="background:#1e293b;border-radius:12px;padding:16px;text-align:center;height:52vh;overflow:auto;">
         <div style="position:relative;display:inline-block;background:#fff;box-shadow:0 6px 24px rgba(0,0,0,0.4);line-height:0;">
-          <canvas id="pfe-canvas" style="display:block;cursor:crosshair;touch-action:none;"></canvas>
+          <canvas id="pfe-canvas" class="eb-cursor-crosshair" style="display:block;touch-action:none;"></canvas>
         </div>
       </div>
 
@@ -3219,7 +3278,8 @@
       btnBrush.classList.toggle('active', mode === 'brush');
       btnDropper.classList.toggle('active', mode === 'eyedropper');
       brushCtl.style.display = mode === 'brush' ? 'inline-flex' : 'none';
-      canvas.style.cursor = mode === 'eyedropper' ? 'copy' : 'crosshair';
+      canvas.classList.toggle('eb-cursor-dropper', mode === 'eyedropper');
+      canvas.classList.toggle('eb-cursor-crosshair', mode !== 'eyedropper');
       redraw();
     }
 
@@ -3502,8 +3562,2627 @@
     }
   }
 
+  /** PDF 清晰度增强入口：默认进入「直接高清增强（零错字）」，支持一键切换「OCR 矢量文字重绘」 */
+  function openPdfEnhanceModal(target, initialPage = 1) {
+    return openPdfDirectClarityModal(target, initialPage);
+  }
+
+  /**
+   * 文档级高清图像增强核心算法（纯本地实时处理，零错字、完整保留公式/符号/表格线）：
+   * 1) 积分图局部光照归一化（自动漂白不均匀灰底与扫描阴影）
+   * 2) 3x3 Unsharp Mask 锐化（去除扫描模糊与边缘发虚）
+   * 3) 可选柔化笔画加粗（针对细淡宋体/印刷偏浅的扫描讲义）
+   * 4) 打印级黑白场色阶曲线（灰底纯白化、文字墨色加黑、保留边缘抗锯齿）
+   */
+  function applyDocumentClarityToCanvas(srcCanvas, dstCanvas, cfg) {
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    dstCanvas.width = w;
+    dstCanvas.height = h;
+    const sctx = srcCanvas.getContext('2d', { willReadFrequently: true });
+    const dctx = dstCanvas.getContext('2d');
+    const srcImg = sctx.getImageData(0, 0, w, h);
+    const sd = srcImg.data;
+    const outImg = dctx.createImageData(w, h);
+    const od = outImg.data;
+    const n = w * h;
+
+    const lum = new Float32Array(n);
+    const sat = new Uint8Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const r = sd[p];
+      const g = sd[p + 1];
+      const b = sd[p + 2];
+      lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      sat[i] = maxC - minC;
+    }
+
+    // 1) 积分图计算局部背景亮度（将暗字截断在 >=140，准确估算纸张底色）
+    const deShadow = cfg.preset === 'color_book' ? 0.45 : 0.88;
+    const rad = Math.max(16, Math.min(64, Math.round(Math.min(w, h) * 0.025)));
+    const integral = new Float64Array((w + 1) * (h + 1));
+    const stride = w + 1;
+    for (let y = 0; y < h; y++) {
+      let rowSum = 0;
+      const rowOff = y * w;
+      const curRow = (y + 1) * stride;
+      const prevRow = y * stride;
+      for (let x = 0; x < w; x++) {
+        const v = lum[rowOff + x];
+        rowSum += v < 145 ? 145 : v;
+        integral[curRow + x + 1] = integral[prevRow + x + 1] + rowSum;
+      }
+    }
+
+    const norm = new Float32Array(n);
+    for (let y = 0; y < h; y++) {
+      const y0 = y - rad < 0 ? 0 : y - rad;
+      const y1 = y + rad >= h ? h - 1 : y + rad;
+      const r0 = y0 * stride;
+      const r1 = (y1 + 1) * stride;
+      const dy = y1 - y0 + 1;
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const x0 = x - rad < 0 ? 0 : x - rad;
+        const x1 = x + rad >= w ? w - 1 : x + rad;
+        const area = (x1 - x0 + 1) * dy;
+        const localBg = (integral[r1 + x1 + 1] - integral[r0 + x1 + 1] - integral[r1 + x0] + integral[r0 + x0]) / area;
+        const idx = rowOff + x;
+        const l = lum[idx];
+        const bg = localBg > 130 ? localBg : 130;
+        const divided = (l / bg) * 255;
+        const clamped = divided > 255 ? 255 : divided;
+        norm[idx] = l * (1 - deShadow) + clamped * deShadow;
+      }
+    }
+
+    // 2) 3x3 Unsharp Mask 锐化（消除扫描发虚与边缘模糊）
+    const sharpAmt = (Math.max(0, Math.min(100, Number(cfg.sharpness) || 0)) / 100) * 2.3;
+    const sharp = new Float32Array(n);
+    for (let y = 0; y < h; y++) {
+      const ym = y > 0 ? y - 1 : 0;
+      const yp = y < h - 1 ? y + 1 : h - 1;
+      const rowOff = y * w;
+      const rowM = ym * w;
+      const rowP = yp * w;
+      for (let x = 0; x < w; x++) {
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x < w - 1 ? x + 1 : w - 1;
+        const c = norm[rowOff + x];
+        const blur = (
+          c * 4 +
+          (norm[rowOff + xm] + norm[rowOff + xp] + norm[rowM + x] + norm[rowP + x]) * 2 +
+          (norm[rowM + xm] + norm[rowM + xp] + norm[rowP + xm] + norm[rowP + xp])
+        ) * 0.0625;
+        let v = c + sharpAmt * (c - blur);
+        if (v < 0) v = 0;
+        else if (v > 255) v = 255;
+        sharp[rowOff + x] = v;
+      }
+    }
+
+    // 3) 可选柔化笔画加粗（针对细淡宋体，保留抗锯齿不发糊）
+    const thickenLevel = Number(cfg.thicken) || 0; // 0 | 1 | 2
+    let work = sharp;
+    if (thickenLevel > 0) {
+      const alpha = thickenLevel >= 2 ? 0.62 : 0.34;
+      const thick = new Float32Array(n);
+      for (let y = 0; y < h; y++) {
+        const ym = y > 0 ? y - 1 : 0;
+        const yp = y < h - 1 ? y + 1 : h - 1;
+        const rowOff = y * w;
+        const rowM = ym * w;
+        const rowP = yp * w;
+        for (let x = 0; x < w; x++) {
+          const xm = x > 0 ? x - 1 : 0;
+          const xp = x < w - 1 ? x + 1 : w - 1;
+          const c = sharp[rowOff + x];
+          let mn = c;
+          const a1 = sharp[rowOff + xm]; if (a1 < mn) mn = a1;
+          const a2 = sharp[rowOff + xp]; if (a2 < mn) mn = a2;
+          const a3 = sharp[rowM + x]; if (a3 < mn) mn = a3;
+          const a4 = sharp[rowP + x]; if (a4 < mn) mn = a4;
+          thick[rowOff + x] = c * (1 - alpha) + mn * alpha;
+        }
+      }
+      work = thick;
+    }
+
+    // 4) 打印级黑白场色阶曲线（去底灰 + 文字加黑）
+    const whitePt = Math.max(150, Math.min(252, Number(cfg.whitePt) || 222));
+    const darkness = Math.max(0, Math.min(100, Number(cfg.darkness) || 55));
+    const blackPt = Math.min(whitePt - 25, 12 + darkness * 1.12);
+    const span = Math.max(10, whitePt - blackPt);
+    const gamma = 1.0 + (darkness / 100) * 1.15;
+    const isBw = cfg.preset === 'bw_print';
+    const isColorBook = cfg.preset === 'color_book';
+
+    // 预计算 256 级查找表，极速渲染
+    const lut = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) {
+      if (v >= whitePt) {
+        lut[v] = 255;
+      } else if (v <= blackPt) {
+        lut[v] = 0;
+      } else {
+        const t = (v - blackPt) / span;
+        lut[v] = Math.max(0, Math.min(255, Math.round(Math.pow(t, gamma) * 255)));
+      }
+    }
+
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const wv = work[i];
+      const idx255 = wv < 0 ? 0 : (wv > 255 ? 255 : (wv + 0.5) | 0);
+      const outL = lut[idx255];
+
+      if (isBw) {
+        od[p] = outL;
+        od[p + 1] = outL;
+        od[p + 2] = outL;
+        od[p + 3] = 255;
+      } else {
+        const s = sat[i];
+        const satThresh = isColorBook ? 14 : 26;
+        if (s <= satThresh) {
+          od[p] = outL;
+          od[p + 1] = outL;
+          od[p + 2] = outL;
+          od[p + 3] = 255;
+        } else {
+          // 保留彩色插图/红蓝标注色相，仅按亮度增益清晰化并微提饱和度
+          const origL = lum[i] > 1 ? lum[i] : 1;
+          const ratio = outL / origL;
+          const boost = isColorBook ? 1.06 : 1.02;
+          let rr = sd[p] * ratio;
+          let gg = sd[p + 1] * ratio;
+          let bb = sd[p + 2] * ratio;
+          const mid = 0.299 * rr + 0.587 * gg + 0.114 * bb;
+          rr = mid + (rr - mid) * boost;
+          gg = mid + (gg - mid) * boost;
+          bb = mid + (bb - mid) * boost;
+          od[p] = rr < 0 ? 0 : (rr > 255 ? 255 : rr | 0);
+          od[p + 1] = gg < 0 ? 0 : (gg > 255 ? 255 : gg | 0);
+          od[p + 2] = bb < 0 ? 0 : (bb > 255 ? 255 : bb | 0);
+          od[p + 3] = 255;
+        }
+      }
+    }
+
+    dctx.putImageData(outImg, 0, 0);
+  }
+
+  /** PDF 直接高清增强弹窗（零错字 · 实时对比 · 一键全书批处理） */
+  async function openPdfDirectClarityModal(target, initialPage = 1) {
+    const kind = target.kind === 'book' ? 'book' : 'generated';
+    const item = target.item;
+    const ver = encodeURIComponent(item.file_path || item.updated_at || '');
+    const pdfUrl = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/file?v=${ver}`
+      : `/api/ebooks/generated/${item.id}/file?v=${ver}`;
+    const saveEndpoint = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/enhance-clarity`
+      : `/api/ebooks/generated/${item.id}/enhance-clarity`;
+
+    const PRESETS = {
+      bw_print: {
+        name: '🖨️ 黑白极致清晰（推荐·讲义/试卷）',
+        desc: '纯白去灰底 + 锐利纯黑文字与表格线，零压缩伪影，打印最清晰',
+        sharpness: 75,
+        darkness: 60,
+        whitePt: 220,
+        thicken: 1
+      },
+      doc_sharp: {
+        name: '📄 文档智能高清（保留彩色标注）',
+        desc: '自动漂白纸张灰底、加深黑字，同时完整保留红笔/蓝字等彩色内容',
+        sharpness: 65,
+        darkness: 50,
+        whitePt: 224,
+        thicken: 1
+      },
+      color_book: {
+        name: '🎨 全彩课本去灰锐化',
+        desc: '温和去黄去灰并提升清晰度，保护全彩教材插图色彩自然',
+        sharpness: 45,
+        darkness: 25,
+        whitePt: 236,
+        thicken: 0
+      }
+    };
+
+    let curPage = Math.max(1, Number(initialPage) || 1);
+    let totalPages = Math.max(1, item.page_count || 1);
+    let zoom = 1.0;
+    let doc = null;
+    let compareOrig = false;
+    let splitCompare = false;
+    let busy = false;
+    let saveMode = 'overwrite';
+    let applyScope = totalPages <= 40 ? 'all' : 'current';
+    let outputDpi = 220;
+
+    const cfg = {
+      preset: 'bw_print',
+      sharpness: PRESETS.bw_print.sharpness,
+      darkness: PRESETS.bw_print.darkness,
+      whitePt: PRESETS.bw_print.whitePt,
+      thicken: PRESETS.bw_print.thicken
+    };
+
+    openModal(`
+      <div class="modal-header" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+        <div>
+          <h3 style="font-size:16.5px;font-weight:900;">✨ PDF 提高清晰度 · ${esc(item.title)}</h3>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+            直接对扫描页面做局部去底灰、超清锐化与文字笔画加黑，<strong>100% 零错字</strong>，完整保留代码符号、公式与表格线
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="clr-zout" style="padding:4px 9px;">－</button>
+          <span id="clr-zlbl" style="font-family:var(--font-mono);font-size:12.5px;min-width:44px;text-align:center;font-weight:700;">100%</span>
+          <button type="button" class="btn" id="clr-zin" style="padding:4px 9px;">＋</button>
+          <button type="button" class="btn" id="clr-zfit" style="padding:4px 9px;font-size:12px;">适应窗口</button>
+          <button type="button" class="btn" id="clr-close" style="padding:4px 11px;font-size:12.5px;">取消</button>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div class="eb-enh-mode-tabs">
+          <button type="button" class="eb-enh-mode-tab active" id="clr-tab-direct">✨ 直接高清增强（免改字）</button>
+          <button type="button" class="eb-enh-mode-tab" id="clr-tab-vision">🤖 大模型识图转纯矢量 PDF</button>
+          <button type="button" class="eb-enh-mode-tab" id="clr-tab-ocr">🔤 原位矢量文字覆盖</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+          <button type="button" class="btn" id="clr-split-btn" style="padding:5px 11px;font-size:12px;">↔ 左右分屏对比</button>
+          <button type="button" class="btn btn-primary-it" id="clr-hold-orig" style="padding:5px 11px;font-size:12px;">👁 按住对比原图</button>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#0f172a;color:#fff;padding:8px 14px;border-radius:12px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost-dark" id="clr-prev" style="padding:4px 10px;font-size:12px;">◀ 上一页</button>
+          <span style="font-size:12px;color:#cbd5e1;">第</span>
+          <input id="clr-pg-in" class="eb-page-jump-input" type="number" min="1" max="${totalPages}" value="${curPage}" />
+          <span id="clr-pg-total" style="font-size:12px;color:#cbd5e1;">/ ${totalPages} 页</span>
+          <button type="button" class="btn btn-ghost-dark" id="clr-next" style="padding:4px 10px;font-size:12px;">下一页 ▶</button>
+        </div>
+        <span id="clr-preview-tip" style="font-size:12px;color:#86efac;font-weight:700;">● 实时高清增强预览中（拖动右侧滑块即时生效）</span>
+      </div>
+
+      <div class="eb-ocr-layout">
+        <div class="eb-ocr-stage" id="clr-stage">
+          <div style="color:#94a3b8;padding:80px 40px;">正在渲染高清预览...</div>
+        </div>
+
+        <aside class="eb-ocr-sidebar">
+          <div class="eb-ocr-sidebar-head">
+            <strong style="font-size:13px;">清晰度增强参数</strong>
+            <button type="button" class="btn" id="clr-reset" style="padding:3px 8px;font-size:11.5px;">恢复默认</button>
+          </div>
+          <div class="eb-clarity-panel">
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div style="font-size:12px;font-weight:800;color:var(--text-primary);">一键场景预设</div>
+              ${Object.entries(PRESETS).map(([k, p]) => `
+                <button type="button" class="eb-clarity-preset ${k === cfg.preset ? 'active' : ''}" data-clr-preset="${k}">
+                  <div style="font-size:12.5px;font-weight:800;color:var(--text-primary);">${p.name}</div>
+                  <div style="font-size:11px;color:var(--text-muted);margin-top:2px;line-height:1.4;">${p.desc}</div>
+                </button>
+              `).join('')}
+            </div>
+
+            <div class="eb-clarity-slider-row">
+              <div class="eb-clarity-slider-head"><span>锐化强度（消除模糊发虚）</span><span id="clr-val-sharp">${cfg.sharpness}%</span></div>
+              <input type="range" id="clr-sharp" min="0" max="100" step="5" value="${cfg.sharpness}" />
+            </div>
+
+            <div class="eb-clarity-slider-row">
+              <div class="eb-clarity-slider-head"><span>文字加黑加深（墨色更浓）</span><span id="clr-val-dark">${cfg.darkness}%</span></div>
+              <input type="range" id="clr-dark" min="0" max="100" step="5" value="${cfg.darkness}" />
+            </div>
+
+            <div class="eb-clarity-slider-row">
+              <div class="eb-clarity-slider-head"><span>去底灰阈值（越小漂白越彻底）</span><span id="clr-val-white">${cfg.whitePt}</span></div>
+              <input type="range" id="clr-white" min="165" max="248" step="2" value="${cfg.whitePt}" />
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <div style="font-size:12px;font-weight:700;color:var(--text-secondary);">细文字笔画加粗（适合淡宋体扫描件）</div>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+                <button type="button" class="btn eb-fe-tool ${cfg.thicken === 0 ? 'active' : ''}" data-clr-thick="0" style="justify-content:center;">不加粗</button>
+                <button type="button" class="btn eb-fe-tool ${cfg.thicken === 1 ? 'active' : ''}" data-clr-thick="1" style="justify-content:center;">轻度加粗</button>
+                <button type="button" class="btn eb-fe-tool ${cfg.thicken === 2 ? 'active' : ''}" data-clr-thick="2" style="justify-content:center;">中度加粗</button>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              <div style="font-size:12px;font-weight:700;color:var(--text-secondary);">输出清晰度（分辨率）</div>
+              <select id="clr-dpi" style="padding:6px 9px;border-radius:8px;border:1px solid var(--border-subtle);font-size:12.5px;background:#fff;">
+                <option value="160">标准高清（160 DPI · 体积小/速度快）</option>
+                <option value="220" selected>打印超清（220 DPI · 推荐清晰度）</option>
+                <option value="300">极致超清（300 DPI · 印刷级锐利）</option>
+              </select>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div style="margin-top:12px;padding:10px 12px;background:var(--bg-surface-soft);border:1px solid var(--border-subtle);border-radius:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <strong style="color:var(--text-secondary);">处理范围：</strong>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:700;">
+              <input type="radio" name="clr-scope" value="all" ${applyScope === 'all' ? 'checked' : ''} /> 全部页面（共 ${totalPages} 页）
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:700;">
+              <input type="radio" name="clr-scope" value="current" ${applyScope === 'current' ? 'checked' : ''} /> 仅当前页（第 <span id="clr-scope-cur">${curPage}</span> 页）
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:700;">
+              <input type="radio" name="clr-scope" value="range" /> 指定页码
+            </label>
+            <input id="clr-range-in" type="text" placeholder="如 1-5, 8" value="1-${Math.min(totalPages, 10)}" style="display:none;padding:3px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;width:120px;" />
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <strong style="color:var(--text-secondary);">保存方式：</strong>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="clr-save-mode" value="overwrite" checked /> 覆盖更新当前 PDF
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="clr-save-mode" value="copy" /> 另存为高清副本
+            </label>
+            <input id="clr-copy-title" type="text" value="${esc(item.title)}（高清增强版）" style="display:none;padding:3px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;min-width:210px;" />
+          </div>
+        </div>
+        <button type="button" class="btn btn-eb" id="clr-save-btn" style="padding:9px 20px;font-size:13.5px;">
+          ✨ 一键高清增强并保存 PDF
+        </button>
+      </div>
+    `, 'xl');
+
+    const cleanup = () => {
+      if (doc) {
+        try { doc.destroy(); } catch (_) {}
+        doc = null;
+      }
+      closeModal();
+    };
+    document.getElementById('clr-close').addEventListener('click', cleanup);
+
+    // 切换到大模型识图转纯矢量 PDF 模式
+    document.getElementById('clr-tab-vision').addEventListener('click', () => {
+      if (busy) return;
+      const pg = curPage;
+      cleanup();
+      openPdfVisionTextModal(target, pg);
+    });
+
+    // 切换到原位矢量文字覆盖模式
+    document.getElementById('clr-tab-ocr').addEventListener('click', () => {
+      if (busy) return;
+      const pg = curPage;
+      cleanup();
+      openPdfOcrVectorModal(target, pg);
+    });
+
+    const stageEl = document.getElementById('clr-stage');
+    const pgInputEl = document.getElementById('clr-pg-in');
+    const tipEl = document.getElementById('clr-preview-tip');
+    const saveBtn = document.getElementById('clr-save-btn');
+
+    let origCanvas = null;
+    let enhCanvas = null;
+    let dispCanvas = null;
+    let dispW = 0;
+    let dispH = 0;
+
+    function drawPreviewCanvas() {
+      if (!origCanvas || !enhCanvas || !dispCanvas) return;
+      const ctx = dispCanvas.getContext('2d');
+      ctx.clearRect(0, 0, dispCanvas.width, dispCanvas.height);
+
+      if (compareOrig) {
+        ctx.drawImage(origCanvas, 0, 0);
+        tipEl.textContent = '○ 当前显示：原始扫描页面（松开恢复高清效果）';
+        tipEl.style.color = '#cbd5e1';
+      } else if (splitCompare) {
+        const half = Math.floor(dispCanvas.width / 2);
+        ctx.drawImage(origCanvas, 0, 0, half, dispCanvas.height, 0, 0, half, dispCanvas.height);
+        ctx.drawImage(enhCanvas, half, 0, dispCanvas.width - half, dispCanvas.height, half, 0, dispCanvas.width - half, dispCanvas.height);
+        ctx.strokeStyle = '#ea580c';
+        ctx.lineWidth = Math.max(2, Math.round(dispCanvas.width / 450));
+        ctx.beginPath();
+        ctx.moveTo(half, 0);
+        ctx.lineTo(half, dispCanvas.height);
+        ctx.stroke();
+        // 标签
+        const pad = 12;
+        const fontSize = Math.max(14, Math.round(dispCanvas.width / 55));
+        ctx.font = `700 ${fontSize}px "Microsoft YaHei", sans-serif`;
+        ctx.fillStyle = 'rgba(15,23,42,0.78)';
+        ctx.fillRect(half - 78, pad, 70, fontSize + 10);
+        ctx.fillStyle = '#fff';
+        ctx.fillText('原图', half - 58, pad + fontSize + 1);
+        ctx.fillStyle = 'rgba(234,88,12,0.9)';
+        ctx.fillRect(half + 8, pad, 96, fontSize + 10);
+        ctx.fillStyle = '#fff';
+        ctx.fillText('高清增强', half + 18, pad + fontSize + 1);
+        tipEl.textContent = '◐ 左右分屏对比：左侧原图 / 右侧高清增强';
+        tipEl.style.color = '#fdba74';
+      } else {
+        ctx.drawImage(enhCanvas, 0, 0);
+        tipEl.textContent = '● 实时高清增强预览中（拖动右侧滑块即时生效）';
+        tipEl.style.color = '#86efac';
+      }
+    }
+
+    function recomputeEnhancedPreview() {
+      if (!origCanvas || !enhCanvas) return;
+      applyDocumentClarityToCanvas(origCanvas, enhCanvas, cfg);
+      drawPreviewCanvas();
+    }
+
+    async function renderCurrentPage() {
+      if (!doc) return;
+      document.getElementById('clr-zlbl').textContent = `${Math.round(zoom * 100)}%`;
+      pgInputEl.value = String(curPage);
+      document.getElementById('clr-pg-total').textContent = `/ ${totalPages} 页`;
+      const curScopeEl = document.getElementById('clr-scope-cur');
+      if (curScopeEl) curScopeEl.textContent = String(curPage);
+
+      const page = await doc.getPage(curPage);
+      const baseVp = page.getViewport({ scale: 1 });
+      const stageInnerW = Math.max(460, stageEl.clientWidth - 36);
+      const dispScale = (Math.min(760, stageInnerW) * zoom) / Math.max(1, baseVp.width);
+      dispW = Math.floor(baseVp.width * dispScale);
+      dispH = Math.floor(baseVp.height * dispScale);
+
+      // 以较高分辨率渲染预览，确保真实反映锐化与笔画加粗细节
+      const renderScale = Math.min(2.6, Math.max(1.5, 1300 / Math.max(1, baseVp.width)));
+      const vp = page.getViewport({ scale: renderScale });
+
+      origCanvas = document.createElement('canvas');
+      origCanvas.width = Math.floor(vp.width);
+      origCanvas.height = Math.floor(vp.height);
+      const octx = origCanvas.getContext('2d', { willReadFrequently: true });
+      octx.fillStyle = '#ffffff';
+      octx.fillRect(0, 0, origCanvas.width, origCanvas.height);
+      await page.render({ canvasContext: octx, viewport: vp }).promise;
+
+      enhCanvas = document.createElement('canvas');
+      applyDocumentClarityToCanvas(origCanvas, enhCanvas, cfg);
+
+      dispCanvas = document.createElement('canvas');
+      dispCanvas.width = origCanvas.width;
+      dispCanvas.height = origCanvas.height;
+      dispCanvas.style.width = `${dispW}px`;
+      dispCanvas.style.height = `${dispH}px`;
+      dispCanvas.style.background = '#fff';
+      dispCanvas.style.boxShadow = '0 12px 32px rgba(0,0,0,0.45)';
+      dispCanvas.style.display = 'block';
+
+      stageEl.innerHTML = '';
+      stageEl.appendChild(dispCanvas);
+      drawPreviewCanvas();
+    }
+
+    function syncControlsUI() {
+      document.getElementById('clr-sharp').value = String(cfg.sharpness);
+      document.getElementById('clr-val-sharp').textContent = `${cfg.sharpness}%`;
+      document.getElementById('clr-dark').value = String(cfg.darkness);
+      document.getElementById('clr-val-dark').textContent = `${cfg.darkness}%`;
+      document.getElementById('clr-white').value = String(cfg.whitePt);
+      document.getElementById('clr-val-white').textContent = String(cfg.whitePt);
+      document.querySelectorAll('[data-clr-preset]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.clrPreset === cfg.preset);
+      });
+      document.querySelectorAll('[data-clr-thick]').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.clrThick) === cfg.thicken);
+      });
+    }
+
+    // 绑定预设与参数控件
+    document.querySelectorAll('[data-clr-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.clrPreset;
+        const p = PRESETS[key];
+        if (!p) return;
+        cfg.preset = key;
+        cfg.sharpness = p.sharpness;
+        cfg.darkness = p.darkness;
+        cfg.whitePt = p.whitePt;
+        cfg.thicken = p.thicken;
+        syncControlsUI();
+        recomputeEnhancedPreview();
+      });
+    });
+
+    let sliderTimer = null;
+    const scheduleRecompute = () => {
+      clearTimeout(sliderTimer);
+      sliderTimer = setTimeout(recomputeEnhancedPreview, 35);
+    };
+
+    document.getElementById('clr-sharp').addEventListener('input', (e) => {
+      cfg.sharpness = Number(e.target.value) || 0;
+      document.getElementById('clr-val-sharp').textContent = `${cfg.sharpness}%`;
+      scheduleRecompute();
+    });
+    document.getElementById('clr-dark').addEventListener('input', (e) => {
+      cfg.darkness = Number(e.target.value) || 0;
+      document.getElementById('clr-val-dark').textContent = `${cfg.darkness}%`;
+      scheduleRecompute();
+    });
+    document.getElementById('clr-white').addEventListener('input', (e) => {
+      cfg.whitePt = Number(e.target.value) || 220;
+      document.getElementById('clr-val-white').textContent = String(cfg.whitePt);
+      scheduleRecompute();
+    });
+    document.querySelectorAll('[data-clr-thick]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        cfg.thicken = Number(btn.dataset.clrThick) || 0;
+        syncControlsUI();
+        recomputeEnhancedPreview();
+      });
+    });
+    document.getElementById('clr-dpi').addEventListener('change', (e) => {
+      outputDpi = Number(e.target.value) || 220;
+    });
+    document.getElementById('clr-reset').addEventListener('click', () => {
+      const p = PRESETS[cfg.preset] || PRESETS.bw_print;
+      cfg.sharpness = p.sharpness;
+      cfg.darkness = p.darkness;
+      cfg.whitePt = p.whitePt;
+      cfg.thicken = p.thicken;
+      syncControlsUI();
+      recomputeEnhancedPreview();
+    });
+
+    // 缩放、翻页与对比
+    document.getElementById('clr-zout').addEventListener('click', () => { zoom = Math.max(0.5, +(zoom - 0.15).toFixed(2)); renderCurrentPage(); });
+    document.getElementById('clr-zin').addEventListener('click', () => { zoom = Math.min(2.4, +(zoom + 0.15).toFixed(2)); renderCurrentPage(); });
+    document.getElementById('clr-zfit').addEventListener('click', () => { zoom = 1.0; renderCurrentPage(); });
+    document.getElementById('clr-prev').addEventListener('click', () => { if (curPage > 1 && !busy) { curPage--; renderCurrentPage(); } });
+    document.getElementById('clr-next').addEventListener('click', () => { if (curPage < totalPages && !busy) { curPage++; renderCurrentPage(); } });
+    pgInputEl.addEventListener('change', () => {
+      if (busy) return;
+      const p = Math.max(1, Math.min(totalPages, Math.floor(Number(pgInputEl.value) || 1)));
+      if (p !== curPage) { curPage = p; renderCurrentPage(); }
+    });
+
+    const splitBtn = document.getElementById('clr-split-btn');
+    splitBtn.addEventListener('click', () => {
+      splitCompare = !splitCompare;
+      splitBtn.classList.toggle('btn-eb', splitCompare);
+      drawPreviewCanvas();
+    });
+    const holdBtn = document.getElementById('clr-hold-orig');
+    holdBtn.addEventListener('mousedown', () => { compareOrig = true; drawPreviewCanvas(); });
+    holdBtn.addEventListener('mouseup', () => { compareOrig = false; drawPreviewCanvas(); });
+    holdBtn.addEventListener('mouseleave', () => { if (compareOrig) { compareOrig = false; drawPreviewCanvas(); } });
+
+    document.querySelectorAll('input[name="clr-scope"]').forEach(r => {
+      r.addEventListener('change', () => {
+        applyScope = r.value;
+        document.getElementById('clr-range-in').style.display = applyScope === 'range' ? '' : 'none';
+      });
+    });
+    document.querySelectorAll('input[name="clr-save-mode"]').forEach(r => {
+      r.addEventListener('change', () => {
+        saveMode = r.value === 'copy' ? 'copy' : 'overwrite';
+        document.getElementById('clr-copy-title').style.display = saveMode === 'copy' ? '' : 'none';
+      });
+    });
+
+    // 一键高清渲染并保存 PDF
+    saveBtn.addEventListener('click', async () => {
+      if (!doc || busy) return;
+      let pageNums = [];
+      if (applyScope === 'all') {
+        pageNums = Array.from({ length: totalPages }, (_, i) => i + 1);
+      } else if (applyScope === 'current') {
+        pageNums = [curPage];
+      } else {
+        pageNums = parsePageRanges(document.getElementById('clr-range-in').value, totalPages);
+      }
+      if (!pageNums.length) {
+        toastFn('请指定至少 1 个有效页码');
+        return;
+      }
+
+      busy = true;
+      saveBtn.disabled = true;
+      const origBtnHtml = saveBtn.innerHTML;
+      const imagesByPage = {};
+      let coverData = '';
+      const scaleFactor = outputDpi / 72;
+
+      try {
+        for (let i = 0; i < pageNums.length; i++) {
+          const pg = pageNums[i];
+          saveBtn.innerHTML = `<span class="eb-spinner"></span> 正在高清处理 ${i + 1} / ${pageNums.length}（第 ${pg} 页）...`;
+          const page = await doc.getPage(pg);
+          const baseVp = page.getViewport({ scale: 1 });
+          // 限制单边最大像素避免超大画布内存溢出
+          const maxSideScale = 3200 / Math.max(1, Math.max(baseVp.width, baseVp.height));
+          const finalScale = Math.min(scaleFactor, maxSideScale);
+          const vp = page.getViewport({ scale: finalScale });
+
+          const rawC = document.createElement('canvas');
+          rawC.width = Math.floor(vp.width);
+          rawC.height = Math.floor(vp.height);
+          const rctx = rawC.getContext('2d', { willReadFrequently: true });
+          rctx.fillStyle = '#ffffff';
+          rctx.fillRect(0, 0, rawC.width, rawC.height);
+          await page.render({ canvasContext: rctx, viewport: vp }).promise;
+
+          const outC = document.createElement('canvas');
+          applyDocumentClarityToCanvas(rawC, outC, cfg);
+
+          // 黑白极致清晰使用无损 PNG（零文字边缘压缩锯齿），彩色/文档使用高质 JPEG
+          imagesByPage[String(pg)] = cfg.preset === 'bw_print'
+            ? outC.toDataURL('image/png')
+            : outC.toDataURL('image/jpeg', 0.93);
+
+          // 若处理了第 1 页，顺便刷新高清封面缩略图
+          if (pg === 1) {
+            const thumbC = document.createElement('canvas');
+            const tw = 240;
+            const th = Math.round((outC.height / Math.max(1, outC.width)) * tw);
+            thumbC.width = tw;
+            thumbC.height = th;
+            thumbC.getContext('2d').drawImage(outC, 0, 0, tw, th);
+            coverData = thumbC.toDataURL('image/jpeg', 0.85);
+          }
+
+          // 让出主线程保持进度条流畅
+          await new Promise(r => setTimeout(r, 10));
+        }
+
+        saveBtn.innerHTML = `<span class="eb-spinner"></span> 正在封装高清 PDF...`;
+        const newTitle = document.getElementById('clr-copy-title').value.trim();
+        const res = await api(saveEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imagesByPage,
+            saveMode,
+            newTitle,
+            cover_data: coverData
+          })
+        });
+
+        cleanup();
+        await refreshCoreData();
+        renderShell();
+        toastFn(`✓ 已完成 ${res.editedPages} 页高清清晰度增强并保存 PDF`);
+      } catch (err) {
+        toastFn(`高清增强失败：${err.message}`);
+        busy = false;
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = origBtnHtml;
+      }
+    });
+
+    try {
+      const pdfjs = await getPdfJs();
+      doc = await pdfjs.getDocument(pdfDocParams(pdfUrl)).promise;
+      totalPages = doc.numPages || 1;
+      curPage = Math.max(1, Math.min(totalPages, curPage));
+      pgInputEl.max = String(totalPages);
+      await renderCurrentPage();
+    } catch (err) {
+      stageEl.innerHTML = `<div style="color:#fca5a5;padding:40px;">加载 PDF 失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  /** 轻量 Markdown 预览渲染（支持标题、段落、表格、代码块、内嵌配图，严格 HTML 转义） */
+  function renderSimpleMarkdownHtml(md, pageAssets = {}) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
+    const html = [];
+    let i = 0;
+    const isSep = (l) => {
+      const t = l.trim();
+      if (!t.includes('|')) return false;
+      const cells = t.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      return cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c));
+    };
+    const cleanInline = (s) => String(s || '')
+      .replace(/\\([*_~<>[\]|#`])/g, '$1')
+      .replace(/(^|[\s（(，。；：、])\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*(?=$|[\s）)，。；：、])/g, '$1$2')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim();
+    const splitRow = (l) => {
+      let t = l.trim();
+      if (t.startsWith('|')) t = t.slice(1);
+      if (t.endsWith('|')) t = t.slice(0, -1);
+      return t.split('|').map(c => esc(cleanInline(c)));
+    };
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (!t) { i++; continue; }
+      const cm = t.match(/^<!--([\s\S]*)-->$/);
+      if (cm) {
+        html.push(`<div style="margin:6px 0;padding:6px 10px;border:1px dashed #fb923c;border-radius:8px;background:#fff7ed;color:#9a3412;font-size:12px;">💡 ${esc(cm[1].trim())}</div>`);
+        i++;
+        continue;
+      }
+      const im = t.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+      if (im) {
+        let alt = im[1].trim();
+        let widthPct = 70;
+        const wm = alt.match(/^(.*?)\|\s*(\d{1,3})%?$/);
+        if (wm) {
+          alt = wm[1].trim();
+          widthPct = Math.max(15, Math.min(100, Number(wm[2]) || 70));
+        }
+        const rawSrc = im[2].trim();
+        const imgUrl = rawSrc.startsWith('asset:') ? (pageAssets[rawSrc.slice(6).trim()] || '') : (rawSrc.startsWith('data:image/') ? rawSrc : '');
+        if (imgUrl) {
+          html.push(`<div style="text-align:center;margin:8px 0;"><img src="${imgUrl}" alt="${esc(alt)}" style="max-width:${widthPct}%;height:auto;border:1px solid #e2e8f0;border-radius:6px;background:#fff;" /></div>`);
+        } else {
+          html.push(`<div style="text-align:center;margin:6px 0;padding:8px;border:1px dashed #94a3b8;border-radius:6px;color:#64748b;font-size:12px;">[未找到配图：${esc(rawSrc)}]</div>`);
+        }
+        i++;
+        continue;
+      }
+      if (t.startsWith('```')) {
+        const code = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          code.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++;
+        html.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+        continue;
+      }
+      if (t.includes('|') && i + 1 < lines.length && isSep(lines[i + 1])) {
+        const heads = splitRow(lines[i]);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim().length > 0) {
+          if (isSep(lines[i])) { i++; continue; }
+          bodyRows.push(splitRow(lines[i]));
+          i++;
+        }
+        html.push(`<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${heads.map((_, c) => `<td>${r[c] || ''}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        continue;
+      }
+      const hm = t.match(/^(#{1,3})\s+(.+)$/);
+      if (hm) {
+        const lvl = hm[1].length;
+        html.push(`<h${lvl}>${esc(cleanInline(hm[2]))}</h${lvl}>`);
+        i++;
+        continue;
+      }
+      html.push(`<p style="margin:4px 0;">${esc(cleanInline(t))}</p>`);
+      i++;
+    }
+    return html.join('') || '<div style="color:var(--text-muted);text-align:center;padding:40px;">暂无内容</div>';
+  }
+
+  /** 大模型识图转文字 -> 100% 纯矢量高清 PDF 重排弹窗（对接阿里云百炼 qwen3.8-flash 等视觉大模型） */
+  async function openPdfVisionTextModal(target, initialPage = 1) {
+    const kind = target.kind === 'book' ? 'book' : 'generated';
+    const item = target.item;
+    const ver = encodeURIComponent(item.file_path || item.updated_at || '');
+    const pdfUrl = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/file?v=${ver}`
+      : `/api/ebooks/generated/${item.id}/file?v=${ver}`;
+    const saveEndpoint = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/rebuild-vector`
+      : `/api/ebooks/generated/${item.id}/rebuild-vector`;
+
+    let curPage = Math.max(1, Number(initialPage) || 1);
+    let totalPages = Math.max(1, item.page_count || 1);
+    let zoom = 1.0;
+    let doc = null;
+    let busy = false;
+    let viewMode = 'edit'; // 'edit' | 'preview'
+    let saveMode = 'copy'; // 默认另存为纯矢量副本，防止误覆盖
+    let selectedFontId = '';
+    let baseFontSize = 10.8;
+    let visionCfg = { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.8-flash', hasApiKey: false, apiKey: '' };
+
+    const mdByPage = {};
+    // 每页单独插入的配图：{ [pageNum]: { fig_1: 'data:image/png;base64,...' } }
+    const assetsByPage = {};
+    const replacedPages = new Set();
+    const getPageAssets = (pg) => {
+      if (!assetsByPage[pg]) assetsByPage[pg] = {};
+      return assetsByPage[pg];
+    };
+    let cropFigureMode = false;
+    let figureSeq = 0;
+
+    openModal(`
+      <div class="modal-header" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+        <div>
+          <h3 style="font-size:16.5px;font-weight:900;">🤖 大模型识图转纯矢量 PDF · ${esc(item.title)}</h3>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+            接入与题库同款的视觉大模型（阿里云百炼 <code>qwen3.8-flash</code> / <code>qwen-vl-max</code> 等），精准识图转文字与表格，并一键重排为<strong>100% 纯矢量高清 PDF</strong>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="vis-toggle-cfg" style="padding:4px 10px;font-size:12px;">⚙️ 大模型 API 设置</button>
+          <button type="button" class="btn" id="vis-zout" style="padding:4px 9px;">－</button>
+          <span id="vis-zlbl" style="font-family:var(--font-mono);font-size:12.5px;min-width:44px;text-align:center;font-weight:700;">100%</span>
+          <button type="button" class="btn" id="vis-zin" style="padding:4px 9px;">＋</button>
+          <button type="button" class="btn" id="vis-close" style="padding:4px 11px;font-size:12.5px;">取消</button>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div class="eb-enh-mode-tabs">
+          <button type="button" class="eb-enh-mode-tab" id="vis-tab-direct">✨ 直接高清增强（免改字）</button>
+          <button type="button" class="eb-enh-mode-tab active" id="vis-tab-vision">🤖 大模型识图转纯矢量 PDF</button>
+          <button type="button" class="eb-enh-mode-tab" id="vis-tab-ocr">🔤 原位矢量文字覆盖</button>
+        </div>
+        <span id="vis-cfg-badge" style="font-size:12px;font-weight:700;color:var(--text-muted);margin-bottom:10px;">正在读取大模型配置...</span>
+      </div>
+
+      <div id="vis-cfg-box" class="eb-vision-cfg-box" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+          <strong style="font-size:13px;color:#9a3412;">⚙️ 视觉大模型 API 配置（仅保存在本机 SQLite，绝不上传 GitHub）</strong>
+          <span style="font-size:11.5px;color:#9a3412;">默认兼容阿里云百炼（与题库同款）及所有 OpenAI 兼容视觉接口</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1.2fr 1fr 1.2fr;gap:8px;">
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:700;color:#7c2d12;">
+            API Base URL
+            <input id="vis-cfg-url" type="text" value="https://dashscope.aliyuncs.com/compatible-mode/v1" style="padding:5px 8px;border-radius:7px;border:1px solid #fdba74;font-size:12px;background:#fff;" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:700;color:#7c2d12;">
+            视觉模型名（可自填）
+            <input id="vis-cfg-model" list="vis-model-presets" type="text" value="qwen3.8-flash" style="padding:5px 8px;border-radius:7px;border:1px solid #fdba74;font-size:12px;background:#fff;" />
+            <datalist id="vis-model-presets">
+              <option value="qwen3.8-flash">qwen3.8-flash（题库同款·快且准）</option>
+              <option value="qwen-vl-max">qwen-vl-max（旗舰识图·表格公式最强）</option>
+              <option value="qwen-vl-plus">qwen-vl-plus（高性价比识图）</option>
+              <option value="qwen-vl-ocr">qwen-vl-ocr（百炼专用 OCR）</option>
+              <option value="qwen2.5-vl-72b-instruct">qwen2.5-vl-72b-instruct</option>
+            </datalist>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:700;color:#7c2d12;">
+            API Key（DASHSCOPE_API_KEY）
+            <input id="vis-cfg-key" type="password" placeholder="粘贴 sk-xxx（留空则保持已保存密钥）" style="padding:5px 8px;border-radius:7px;border:1px solid #fdba74;font-size:12px;background:#fff;" />
+          </label>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+          <span id="vis-cfg-msg" style="font-size:12px;color:#9a3412;margin-right:auto;"></span>
+          <button type="button" class="btn" id="vis-cfg-test" style="padding:4px 11px;font-size:12px;">🔌 测试连接</button>
+          <button type="button" class="btn btn-eb" id="vis-cfg-save" style="padding:4px 12px;font-size:12px;">💾 保存配置</button>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#0f172a;color:#fff;padding:8px 14px;border-radius:12px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost-dark" id="vis-prev" style="padding:4px 10px;font-size:12px;">◀ 上一页</button>
+          <span style="font-size:12px;color:#cbd5e1;">第</span>
+          <input id="vis-pg-in" class="eb-page-jump-input" type="number" min="1" max="${totalPages}" value="${curPage}" />
+          <span id="vis-pg-total" style="font-size:12px;color:#cbd5e1;">/ ${totalPages} 页</span>
+          <button type="button" class="btn btn-ghost-dark" id="vis-next" style="padding:4px 10px;font-size:12px;">下一页 ▶</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="vis-status" style="font-size:12px;color:#fdba74;font-weight:700;">已转写 0 页</span>
+          <button type="button" class="btn btn-eb" id="vis-run-one" style="padding:4px 12px;font-size:12px;">🤖 大模型识别本页</button>
+          <button type="button" class="btn btn-ghost-dark" id="vis-run-batch" style="padding:4px 10px;font-size:12px;">⚡ 批量识别多页</button>
+          <button type="button" class="btn btn-ghost-dark" id="vis-crop-fig" style="padding:4px 10px;font-size:12px;" title="开启后直接在左侧原图拖动框选流程图或插图，自动高清去底灰并插入右侧光标位置">✂️ 框选原页配图</button>
+          <button type="button" class="btn btn-ghost-dark" id="vis-upload-fig" style="padding:4px 10px;font-size:12px;" title="从电脑选择本地图片插入到当前页（也支持在右侧编辑器直接 Ctrl+V 粘贴截图）">🖼️ 上传配图</button>
+          <button type="button" class="btn" id="vis-replace-cur" style="padding:4px 12px;font-size:12px;background:#16a34a;border-color:#15803d;color:#fff;font-weight:700;" title="立即用右侧识别并编辑好的纯矢量文字与配图，替换原 PDF 的当前这一页（不关闭窗口，左侧立刻刷新预览）" disabled>✅ 替换本页</button>
+          <input type="file" id="vis-fig-file" accept="image/*" style="display:none;" />
+        </div>
+      </div>
+
+      <div id="vis-crop-hint" style="display:none;background:#ffedd5;border:1px solid #fb923c;color:#9a3412;padding:6px 12px;border-radius:9px;margin-bottom:8px;font-size:12px;font-weight:700;align-items:center;justify-content:space-between;">
+        <span>✂️ 框选配图模式已开启：请在左侧原 PDF 页面上按住左键框选流程图/插图区域，松手即自动去底灰高清裁剪并插入到右侧光标处</span>
+        <button type="button" class="btn" id="vis-crop-cancel" style="padding:2px 8px;font-size:11.5px;">退出框选</button>
+      </div>
+
+      <div class="eb-vision-layout">
+        <div class="eb-ocr-stage" id="vis-stage">
+          <div style="color:#94a3b8;padding:80px 40px;">正在加载原 PDF 页面...</div>
+        </div>
+
+        <aside class="eb-ocr-sidebar">
+          <div class="eb-ocr-sidebar-head">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="eb-ocr-mini-btn active" id="vis-view-edit">✏️ 编辑文字/表格</button>
+              <button type="button" class="eb-ocr-mini-btn" id="vis-view-preview">👁 预览排版</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="eb-ocr-mini-btn" id="vis-copy-md">📋 复制文字</button>
+              <button type="button" class="eb-ocr-mini-btn danger" id="vis-clear-md">清空本页</button>
+            </div>
+          </div>
+          <div id="vis-assets-bar" class="eb-vis-assets-bar" style="display:none;"></div>
+          <textarea id="vis-editor" class="eb-vision-editor" placeholder="点击上方「🤖 大模型识别本页」，大模型将对照左侧扫描图精准识别出完整文字、Python 代码符号与 Markdown 表格。&#10;&#10;若页面中有流程图或示意图：把光标放到想要插图的位置，点击上方「✂️ 框选原页配图」在左图直接框选，或点「🖼️ 上传配图」/ 直接 Ctrl+V 粘贴截图即可！"></textarea>
+          <div id="vis-preview" class="eb-vision-md-preview" style="display:none;"></div>
+        </aside>
+      </div>
+
+      <div style="margin-top:12px;padding:10px 12px;background:var(--bg-surface-soft);border:1px solid var(--border-subtle);border-radius:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12.5px;">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <span style="font-weight:700;color:var(--text-secondary);">矢量字体：</span>
+            <select id="vis-font-sel" style="padding:4px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;background:#fff;">
+              <option value="">正在检测中文字体...</option>
+            </select>
+            <span style="font-weight:700;color:var(--text-secondary);">字号：</span>
+            <select id="vis-fontsize-sel" style="padding:4px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;background:#fff;">
+              <option value="9.5">紧凑（9.5pt）</option>
+              <option value="10.8" selected>标准（10.8pt·推荐）</option>
+              <option value="12">偏大（12pt）</option>
+              <option value="13.5">大字版（13.5pt）</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <strong style="color:var(--text-secondary);">保存方式：</strong>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="vis-save-mode" value="copy" checked /> 另存为纯矢量高清副本（推荐）
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="vis-save-mode" value="overwrite" /> 覆盖更新当前 PDF
+            </label>
+            <input id="vis-copy-title" type="text" value="${esc(item.title)}（大模型纯矢量版）" style="padding:3px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;min-width:220px;" />
+          </div>
+        </div>
+        <button type="button" class="btn btn-eb" id="vis-save-btn" style="padding:9px 18px;font-size:13.5px;" disabled>
+          🖨️ 生成纯矢量高清 PDF 并保存
+        </button>
+      </div>
+    `, 'xl');
+
+    const cleanup = () => {
+      if (doc) {
+        try { doc.destroy(); } catch (_) {}
+        doc = null;
+      }
+      closeModal();
+    };
+    document.getElementById('vis-close').addEventListener('click', cleanup);
+    document.getElementById('vis-tab-direct').addEventListener('click', () => {
+      if (busy) return;
+      const pg = curPage;
+      cleanup();
+      openPdfDirectClarityModal(target, pg);
+    });
+    document.getElementById('vis-tab-ocr').addEventListener('click', () => {
+      if (busy) return;
+      const pg = curPage;
+      cleanup();
+      openPdfOcrVectorModal(target, pg);
+    });
+
+    const stageEl = document.getElementById('vis-stage');
+    const editorEl = document.getElementById('vis-editor');
+    const previewEl = document.getElementById('vis-preview');
+    const cfgBoxEl = document.getElementById('vis-cfg-box');
+    const cfgBadgeEl = document.getElementById('vis-cfg-badge');
+    const cfgMsgEl = document.getElementById('vis-cfg-msg');
+    const statusEl = document.getElementById('vis-status');
+    const saveBtn = document.getElementById('vis-save-btn');
+    const replaceCurBtn = document.getElementById('vis-replace-cur');
+    const pgInputEl = document.getElementById('vis-pg-in');
+    const fontSelEl = document.getElementById('vis-font-sel');
+
+    function updateVisionStatus() {
+      const donePages = Object.entries(mdByPage).filter(([, v]) => String(v || '').trim().length > 0).length;
+      const hasCurText = String(mdByPage[curPage] || '').trim().length > 0;
+      statusEl.textContent = `已转写 ${donePages} / ${totalPages} 页${replacedPages.has(curPage) ? ' · 本页已替换✓' : ''}`;
+      saveBtn.disabled = donePages === 0 || busy;
+      if (replaceCurBtn) replaceCurBtn.disabled = !hasCurText || busy;
+    }
+
+    function updateCfgBadge() {
+      if (visionCfg.hasApiKey) {
+        cfgBadgeEl.innerHTML = `<span style="color:#15803d;">✓ 已配置大模型：<code>${esc(visionCfg.model)}</code>（${esc(visionCfg.apiKey)}）</span>`;
+      } else {
+        cfgBadgeEl.innerHTML = `<span style="color:#c2410c;">⚠ 尚未配置 API Key，请先点击右上角「⚙️ 大模型 API 设置」填入密钥</span>`;
+      }
+    }
+
+    const assetsBarEl = document.getElementById('vis-assets-bar');
+    const cropHintEl = document.getElementById('vis-crop-hint');
+    const cropBtnEl = document.getElementById('vis-crop-fig');
+    let leftOvCanvas = null;
+    let leftDragRect = null;
+    let leftDragStart = null;
+
+    function setCropFigureMode(active) {
+      cropFigureMode = Boolean(active);
+      cropHintEl.style.display = cropFigureMode ? 'flex' : 'none';
+      cropBtnEl.classList.toggle('btn-eb', cropFigureMode);
+      cropBtnEl.classList.toggle('btn-ghost-dark', !cropFigureMode);
+      if (leftOvCanvas) {
+        leftOvCanvas.classList.toggle('eb-cursor-crosshair', cropFigureMode);
+        leftOvCanvas.style.pointerEvents = cropFigureMode ? 'auto' : 'none';
+        const ctx = leftOvCanvas.getContext('2d');
+        ctx.clearRect(0, 0, leftOvCanvas.width, leftOvCanvas.height);
+      }
+      leftDragRect = null;
+      leftDragStart = null;
+    }
+
+    function insertTagAtCursor(tagText) {
+      const curVal = editorEl.value || '';
+      const start = Number.isFinite(editorEl.selectionStart) ? editorEl.selectionStart : curVal.length;
+      const end = Number.isFinite(editorEl.selectionEnd) ? editorEl.selectionEnd : start;
+      const prefix = start > 0 && curVal[start - 1] !== '\n' ? '\n' : '';
+      const suffix = end < curVal.length && curVal[end] !== '\n' ? '\n' : '\n';
+      const nextVal = curVal.slice(0, start) + prefix + tagText + suffix + curVal.slice(end);
+      editorEl.value = nextVal;
+      mdByPage[curPage] = nextVal;
+      const newPos = start + prefix.length + tagText.length + suffix.length;
+      editorEl.focus();
+      try { editorEl.setSelectionRange(newPos, newPos); } catch (_) {}
+      if (viewMode === 'preview') {
+        previewEl.innerHTML = renderSimpleMarkdownHtml(nextVal, getPageAssets(curPage));
+      }
+      updateVisionStatus();
+    }
+
+    function addFigureDataUrl(dataUrl, labelPrefix = '配图') {
+      figureSeq++;
+      const figId = `fig_${curPage}_${figureSeq}`;
+      const pageAssets = getPageAssets(curPage);
+      pageAssets[figId] = dataUrl;
+      const count = Object.keys(pageAssets).length;
+      insertTagAtCursor(`![${labelPrefix}${count}|65%](asset:${figId})`);
+      renderAssetsBar();
+      toastFn(`✓ 已插入配图（${figId}），可在上方配图条调节显示宽度或切到「👁 预览排版」查看效果`);
+    }
+
+    function convertBlobToPngDataUrl(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('无效的图片格式'));
+          img.onload = () => {
+            const maxW = 1800;
+            const scale = img.width > maxW ? (maxW / img.width) : 1;
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(img.width * scale));
+            c.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, c.width, c.height);
+            ctx.drawImage(img, 0, 0, c.width, c.height);
+            resolve(c.toDataURL('image/png'));
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    async function cropFigureFromCurrentPage(region) {
+      if (!doc) return;
+      const page = await doc.getPage(curPage);
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.min(4.0, Math.max(2.6, 2200 / Math.max(1, baseVp.width)));
+      const vp = page.getViewport({ scale });
+      const fullC = document.createElement('canvas');
+      fullC.width = Math.floor(vp.width);
+      fullC.height = Math.floor(vp.height);
+      const fctx = fullC.getContext('2d', { willReadFrequently: true });
+      fctx.fillStyle = '#ffffff';
+      fctx.fillRect(0, 0, fullC.width, fullC.height);
+      await page.render({ canvasContext: fctx, viewport: vp }).promise;
+
+      const sx = Math.max(0, Math.floor(region.x * fullC.width));
+      const sy = Math.max(0, Math.floor(region.y * fullC.height));
+      const sw = Math.max(12, Math.min(fullC.width - sx, Math.ceil(region.w * fullC.width)));
+      const sh = Math.max(12, Math.min(fullC.height - sy, Math.ceil(region.h * fullC.height)));
+
+      const cropC = document.createElement('canvas');
+      cropC.width = sw;
+      cropC.height = sh;
+      const cctx = cropC.getContext('2d', { willReadFrequently: true });
+      cctx.fillStyle = '#ffffff';
+      cctx.fillRect(0, 0, sw, sh);
+      cctx.drawImage(fullC, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      // 自动漂白去灰并锐化线条，让截取的流程图/示意图与纯矢量文字完美融合
+      const cleanC = document.createElement('canvas');
+      applyDocumentClarityToCanvas(cropC, cleanC, {
+        preset: 'doc_sharp',
+        sharpness: 65,
+        darkness: 52,
+        whitePt: 222,
+        thicken: 1
+      });
+      return cleanC.toDataURL('image/png');
+    }
+
+    function renderAssetsBar() {
+      const pageAssets = getPageAssets(curPage);
+      const entries = Object.entries(pageAssets);
+      if (!entries.length) {
+        assetsBarEl.style.display = 'none';
+        assetsBarEl.innerHTML = '';
+        return;
+      }
+      assetsBarEl.style.display = 'flex';
+      assetsBarEl.innerHTML = `<span style="font-size:11.5px;font-weight:800;color:#9a3412;flex-shrink:0;">本页配图 (${entries.length})：</span>` +
+        entries.map(([fid, url], idx) => `
+          <div class="eb-vis-asset-chip">
+            <img src="${url}" alt="${esc(fid)}" />
+            <div style="display:flex;flex-direction:column;gap:3px;">
+              <span style="font-size:11px;font-weight:700;color:#7c2d12;">配图${idx + 1}</span>
+              <div style="display:flex;gap:3px;">
+                <button type="button" class="eb-ocr-mini-btn" data-fig-w="45" data-fid="${esc(fid)}" title="宽度 45%">小</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-w="65" data-fid="${esc(fid)}" title="宽度 65%">中</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-w="90" data-fid="${esc(fid)}" title="宽度 90%">大</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-ins="${esc(fid)}" data-fidx="${idx + 1}" title="在当前光标处重新插入">插</button>
+                <button type="button" class="eb-ocr-mini-btn danger" data-fig-del="${esc(fid)}" title="移除配图">删</button>
+              </div>
+            </div>
+          </div>
+        `).join('');
+
+      assetsBarEl.querySelectorAll('[data-fig-w]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const fid = btn.dataset.fid;
+          const pct = btn.dataset.figW;
+          const escFid = fid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`!\\[([^\\]|]*?)(?:\\|\\d{1,3}%?)?\\]\\(asset:${escFid}\\)`, 'g');
+          const curTxt = editorEl.value || '';
+          const nextTxt = curTxt.replace(re, (_, alt) => `![${alt || '配图'}|${pct}%](asset:${fid})`);
+          editorEl.value = nextTxt;
+          mdByPage[curPage] = nextTxt;
+          if (viewMode === 'preview') previewEl.innerHTML = renderSimpleMarkdownHtml(nextTxt, getPageAssets(curPage));
+          toastFn(`✓ 已调整配图宽度为 ${pct}%`);
+        });
+      });
+
+      assetsBarEl.querySelectorAll('[data-fig-ins]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          insertTagAtCursor(`![配图${btn.dataset.fidx}|65%](asset:${btn.dataset.figIns})`);
+        });
+      });
+
+      assetsBarEl.querySelectorAll('[data-fig-del]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const fid = btn.dataset.figDel;
+          delete getPageAssets(curPage)[fid];
+          const escFid = fid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const re = new RegExp(`^.*!\\[[^\\]]*\\]\\(asset:${escFid}\\).*\\n?`, 'gm');
+          const nextTxt = (editorEl.value || '').replace(re, '');
+          editorEl.value = nextTxt;
+          mdByPage[curPage] = nextTxt;
+          renderAssetsBar();
+          if (viewMode === 'preview') previewEl.innerHTML = renderSimpleMarkdownHtml(nextTxt, getPageAssets(curPage));
+          updateVisionStatus();
+        });
+      });
+    }
+
+    function syncEditorWithPage() {
+      editorEl.value = mdByPage[curPage] || '';
+      renderAssetsBar();
+      if (viewMode === 'preview') {
+        previewEl.innerHTML = renderSimpleMarkdownHtml(editorEl.value, getPageAssets(curPage));
+      }
+      updateVisionStatus();
+    }
+
+    async function renderPageForVision(pageNum) {
+      const page = await doc.getPage(pageNum);
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.min(2.6, Math.max(1.6, 1650 / Math.max(1, baseVp.width)));
+      const vp = page.getViewport({ scale });
+      const rawC = document.createElement('canvas');
+      rawC.width = Math.floor(vp.width);
+      rawC.height = Math.floor(vp.height);
+      const rctx = rawC.getContext('2d', { willReadFrequently: true });
+      rctx.fillStyle = '#ffffff';
+      rctx.fillRect(0, 0, rawC.width, rawC.height);
+      await page.render({ canvasContext: rctx, viewport: vp }).promise;
+      // 轻度增强对比度与去灰，让大模型看清细淡字迹和运算符
+      const enhC = document.createElement('canvas');
+      applyDocumentClarityToCanvas(rawC, enhC, {
+        preset: 'doc_sharp',
+        sharpness: 55,
+        darkness: 42,
+        whitePt: 228,
+        thicken: 0
+      });
+      return enhC.toDataURL('image/jpeg', 0.9);
+    }
+
+    async function renderLeftPage() {
+      if (!doc) return;
+      document.getElementById('vis-zlbl').textContent = `${Math.round(zoom * 100)}%`;
+      pgInputEl.value = String(curPage);
+      document.getElementById('vis-pg-total').textContent = `/ ${totalPages} 页`;
+      const page = await doc.getPage(curPage);
+      const baseVp = page.getViewport({ scale: 1 });
+      const stageW = Math.max(380, stageEl.clientWidth - 28);
+      const scale = (Math.min(620, stageW) * zoom) / Math.max(1, baseVp.width);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const vp = page.getViewport({ scale: scale * dpr });
+      const dispW = Math.floor(baseVp.width * scale);
+      const dispH = Math.floor(baseVp.height * scale);
+      const wrap = document.createElement('div');
+      wrap.style.position = 'relative';
+      wrap.style.width = `${dispW}px`;
+      wrap.style.height = `${dispH}px`;
+      wrap.style.flexShrink = '0';
+      wrap.style.boxShadow = '0 10px 28px rgba(0,0,0,0.45)';
+      wrap.style.background = '#fff';
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(vp.width);
+      canvas.height = Math.floor(vp.height);
+      canvas.style.width = `${dispW}px`;
+      canvas.style.height = `${dispH}px`;
+      canvas.style.display = 'block';
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+      leftOvCanvas = document.createElement('canvas');
+      leftOvCanvas.width = dispW;
+      leftOvCanvas.height = dispH;
+      leftOvCanvas.style.position = 'absolute';
+      leftOvCanvas.style.inset = '0';
+      leftOvCanvas.style.width = `${dispW}px`;
+      leftOvCanvas.style.height = `${dispH}px`;
+      leftOvCanvas.classList.toggle('eb-cursor-crosshair', cropFigureMode);
+      leftOvCanvas.style.pointerEvents = cropFigureMode ? 'auto' : 'none';
+
+      const drawLeftSel = () => {
+        const octx = leftOvCanvas.getContext('2d');
+        octx.clearRect(0, 0, dispW, dispH);
+        if (!leftDragRect || leftDragRect.w < 0.005 || leftDragRect.h < 0.005) return;
+        octx.save();
+        octx.fillStyle = 'rgba(234, 88, 12, 0.16)';
+        octx.strokeStyle = '#ea580c';
+        octx.lineWidth = 2;
+        octx.setLineDash([6, 4]);
+        octx.fillRect(leftDragRect.x * dispW, leftDragRect.y * dispH, leftDragRect.w * dispW, leftDragRect.h * dispH);
+        octx.strokeRect(leftDragRect.x * dispW, leftDragRect.y * dispH, leftDragRect.w * dispW, leftDragRect.h * dispH);
+        octx.restore();
+      };
+
+      const getPt = (e) => {
+        const rect = leftOvCanvas.getBoundingClientRect();
+        return {
+          x: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+          y: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
+        };
+      };
+
+      leftOvCanvas.addEventListener('mousedown', (e) => {
+        if (!cropFigureMode || e.button !== 0 || busy) return;
+        leftDragStart = getPt(e);
+        leftDragRect = { x: leftDragStart.x, y: leftDragStart.y, w: 0, h: 0 };
+      });
+      leftOvCanvas.addEventListener('mousemove', (e) => {
+        if (!leftDragStart) return;
+        const p = getPt(e);
+        leftDragRect = {
+          x: Math.min(leftDragStart.x, p.x),
+          y: Math.min(leftDragStart.y, p.y),
+          w: Math.abs(p.x - leftDragStart.x),
+          h: Math.abs(p.y - leftDragStart.y)
+        };
+        drawLeftSel();
+      });
+      leftOvCanvas.addEventListener('mouseup', async () => {
+        if (!leftDragStart) return;
+        const region = leftDragRect;
+        leftDragStart = null;
+        leftDragRect = null;
+        drawLeftSel();
+        if (region && region.w > 0.015 && region.h > 0.012) {
+          try {
+            toastFn('正在高清裁剪并去底灰处理配图...');
+            const cleanDataUrl = await cropFigureFromCurrentPage(region);
+            addFigureDataUrl(cleanDataUrl, '流程图');
+            setCropFigureMode(false);
+          } catch (err) {
+            toastFn(`截取配图失败：${err.message}`);
+          }
+        }
+      });
+
+      wrap.appendChild(canvas);
+      wrap.appendChild(leftOvCanvas);
+      stageEl.innerHTML = '';
+      stageEl.appendChild(wrap);
+      syncEditorWithPage();
+    }
+
+    // 配置面板事件
+    document.getElementById('vis-toggle-cfg').addEventListener('click', () => {
+      cfgBoxEl.style.display = cfgBoxEl.style.display === 'none' ? '' : 'none';
+    });
+    const readCfgInputs = () => ({
+      baseUrl: document.getElementById('vis-cfg-url').value.trim(),
+      model: document.getElementById('vis-cfg-model').value.trim(),
+      apiKey: document.getElementById('vis-cfg-key').value.trim()
+    });
+    document.getElementById('vis-cfg-save').addEventListener('click', async () => {
+      try {
+        const res = await api('/api/ebooks/vision/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(readCfgInputs())
+        });
+        visionCfg = res.config;
+        document.getElementById('vis-cfg-key').value = '';
+        updateCfgBadge();
+        cfgMsgEl.textContent = '✓ 已保存到本机数据库';
+        toastFn('✓ 大模型 API 配置已保存');
+      } catch (err) {
+        cfgMsgEl.textContent = `保存失败：${err.message}`;
+      }
+    });
+    document.getElementById('vis-cfg-test').addEventListener('click', async () => {
+      const btn = document.getElementById('vis-cfg-test');
+      btn.disabled = true;
+      cfgMsgEl.textContent = '正在测试连接...';
+      try {
+        const res = await api('/api/ebooks/vision/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(readCfgInputs())
+        });
+        cfgMsgEl.textContent = `✓ 连接成功！模型 ${res.model} 回复：${res.reply}`;
+      } catch (err) {
+        cfgMsgEl.textContent = `✗ ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // 翻页与缩放
+    document.getElementById('vis-zout').addEventListener('click', () => { zoom = Math.max(0.5, +(zoom - 0.15).toFixed(2)); renderLeftPage(); });
+    document.getElementById('vis-zin').addEventListener('click', () => { zoom = Math.min(2.2, +(zoom + 0.15).toFixed(2)); renderLeftPage(); });
+    document.getElementById('vis-prev').addEventListener('click', () => { if (curPage > 1 && !busy) { curPage--; renderLeftPage(); } });
+    document.getElementById('vis-next').addEventListener('click', () => { if (curPage < totalPages && !busy) { curPage++; renderLeftPage(); } });
+    pgInputEl.addEventListener('change', () => {
+      if (busy) return;
+      const p = Math.max(1, Math.min(totalPages, Math.floor(Number(pgInputEl.value) || 1)));
+      if (p !== curPage) { curPage = p; renderLeftPage(); }
+    });
+
+    // 编辑 / 预览切换与复制
+    editorEl.addEventListener('input', () => {
+      mdByPage[curPage] = editorEl.value;
+      updateVisionStatus();
+    });
+    document.getElementById('vis-view-edit').addEventListener('click', () => {
+      viewMode = 'edit';
+      document.getElementById('vis-view-edit').classList.add('active');
+      document.getElementById('vis-view-preview').classList.remove('active');
+      editorEl.style.display = '';
+      previewEl.style.display = 'none';
+    });
+    document.getElementById('vis-view-preview').addEventListener('click', () => {
+      viewMode = 'preview';
+      document.getElementById('vis-view-preview').classList.add('active');
+      document.getElementById('vis-view-edit').classList.remove('active');
+      previewEl.innerHTML = renderSimpleMarkdownHtml(editorEl.value, getPageAssets(curPage));
+      editorEl.style.display = 'none';
+      previewEl.style.display = '';
+    });
+
+    // 框选原页配图 / 上传本地配图 / 剪贴板粘贴截图
+    cropBtnEl.addEventListener('click', () => setCropFigureMode(!cropFigureMode));
+    document.getElementById('vis-crop-cancel').addEventListener('click', () => setCropFigureMode(false));
+
+    const figFileIn = document.getElementById('vis-fig-file');
+    document.getElementById('vis-upload-fig').addEventListener('click', () => figFileIn.click());
+
+    // 立即用当前页识别结果替换原 PDF 的这一页，并原地刷新左侧预览
+    replaceCurBtn.addEventListener('click', async () => {
+      if (!doc || busy) return;
+      const curMd = String(editorEl.value || mdByPage[curPage] || '').trim();
+      if (!curMd) return toastFn('当前页暂无识别文字，请先点击「🤖 大模型识别本页」');
+
+      busy = true;
+      replaceCurBtn.disabled = true;
+      const oldHtml = replaceCurBtn.innerHTML;
+      replaceCurBtn.innerHTML = `<span class="eb-spinner"></span> 替换中...`;
+      updateVisionStatus();
+
+      try {
+        const res = await api(saveEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            markdownByPage: { [String(curPage)]: curMd },
+            assetsByPage: { [String(curPage)]: getPageAssets(curPage) },
+            fontId: selectedFontId,
+            baseFontSize,
+            saveMode: 'overwrite'
+          })
+        });
+
+        const savedObj = kind === 'book' ? res.book : res.item;
+        if (savedObj) {
+          item.file_path = savedObj.file_path;
+          item.page_count = savedObj.page_count;
+          item.file_size = savedObj.file_size;
+          item.updated_at = savedObj.updated_at;
+        }
+        if (kind === 'book') invalidateBookPdfCache(item.id);
+        replacedPages.add(curPage);
+
+        // 原地重新加载更新后的 PDF，立刻在左侧看到替换为纯矢量后的新页面
+        const pdfjs = await getPdfJs();
+        if (doc) {
+          try { doc.destroy(); } catch (_) {}
+          doc = null;
+        }
+        const nextVer = encodeURIComponent(item.file_path || Date.now());
+        const nextPdfUrl = kind === 'book'
+          ? `/api/ebooks/books/${item.id}/file?v=${nextVer}`
+          : `/api/ebooks/generated/${item.id}/file?v=${nextVer}`;
+        doc = await pdfjs.getDocument(pdfDocParams(nextPdfUrl)).promise;
+        totalPages = doc.numPages || item.page_count || totalPages;
+        pgInputEl.max = String(totalPages);
+        await renderLeftPage();
+
+        // 若替换的是第 1 页，顺便刷新后台列表数据与封面
+        await refreshCoreData();
+        renderShell();
+        toastFn(`✓ 已用新识别的纯矢量页面替换第 ${curPage} 页（左侧已刷新为最新 PDF 效果）`);
+      } catch (err) {
+        toastFn(`替换本页失败：${err.message}`);
+      } finally {
+        busy = false;
+        replaceCurBtn.innerHTML = oldHtml;
+        updateVisionStatus();
+      }
+    });
+    figFileIn.addEventListener('change', async () => {
+      const f = figFileIn.files?.[0];
+      figFileIn.value = '';
+      if (!f) return;
+      try {
+        const pngUrl = await convertBlobToPngDataUrl(f);
+        addFigureDataUrl(pngUrl, '配图');
+      } catch (err) {
+        toastFn(`插入配图失败：${err.message}`);
+      }
+    });
+
+    editorEl.addEventListener('paste', async (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const it of items) {
+        if (it.type && it.type.startsWith('image/')) {
+          e.preventDefault();
+          const blob = it.getAsFile();
+          if (blob) {
+            try {
+              const pngUrl = await convertBlobToPngDataUrl(blob);
+              addFigureDataUrl(pngUrl, '粘贴配图');
+            } catch (err) {
+              toastFn(`粘贴图片失败：${err.message}`);
+            }
+          }
+          break;
+        }
+      }
+    });
+    document.getElementById('vis-copy-md').addEventListener('click', async () => {
+      const txt = editorEl.value.trim();
+      if (!txt) return toastFn('当前页暂无可复制的文字');
+      try {
+        await navigator.clipboard.writeText(txt);
+        toastFn('✓ 已复制本页识别文字到剪贴板');
+      } catch {
+        editorEl.select();
+        document.execCommand('copy');
+        toastFn('✓ 已复制本页识别文字');
+      }
+    });
+    document.getElementById('vis-clear-md').addEventListener('click', () => {
+      delete mdByPage[curPage];
+      syncEditorWithPage();
+    });
+
+    // 大模型识别单页
+    document.getElementById('vis-run-one').addEventListener('click', async () => {
+      if (!doc || busy) return;
+      if (!visionCfg.hasApiKey && !document.getElementById('vis-cfg-key').value.trim()) {
+        cfgBoxEl.style.display = '';
+        toastFn('请先在上方填写大模型 API Key 并保存');
+        return;
+      }
+      busy = true;
+      const btn = document.getElementById('vis-run-one');
+      const oldHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<span class="eb-spinner"></span> 大模型识图中...`;
+      updateVisionStatus();
+      try {
+        const imageDataUrl = await renderPageForVision(curPage);
+        const res = await api('/api/ebooks/vision/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageDataUrl })
+        });
+        mdByPage[curPage] = res.markdown || '';
+        syncEditorWithPage();
+        toastFn(`✓ 大模型（${res.model}）已完成第 ${curPage} 页识图转文字`);
+      } catch (err) {
+        toastFn(`识图失败：${err.message}`);
+      } finally {
+        busy = false;
+        btn.disabled = false;
+        btn.innerHTML = oldHtml;
+        updateVisionStatus();
+      }
+    });
+
+    // 大模型批量识别多页
+    document.getElementById('vis-run-batch').addEventListener('click', async () => {
+      if (!doc || busy) return;
+      if (!visionCfg.hasApiKey && !document.getElementById('vis-cfg-key').value.trim()) {
+        cfgBoxEl.style.display = '';
+        toastFn('请先在上方填写大模型 API Key 并保存');
+        return;
+      }
+      const defRange = totalPages <= 15 ? `1-${totalPages}` : `${curPage}-${Math.min(totalPages, curPage + 4)}`;
+      const expr = prompt(`请输入要调用视觉大模型批量识图转文字的页码范围（总计 ${totalPages} 页，如 1-5, 8）：`, defRange);
+      if (!expr) return;
+      const pages = parsePageRanges(expr, totalPages);
+      if (!pages.length) return toastFn('未解析到有效页码');
+
+      busy = true;
+      const btn = document.getElementById('vis-run-batch');
+      btn.disabled = true;
+      updateVisionStatus();
+      let done = 0;
+      try {
+        for (const pg of pages) {
+          btn.textContent = `⏳ 识图中 ${done + 1}/${pages.length}（第 ${pg} 页）...`;
+          const imageDataUrl = await renderPageForVision(pg);
+          const res = await api('/api/ebooks/vision/transcribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageDataUrl })
+          });
+          mdByPage[pg] = res.markdown || '';
+          done++;
+          if (pg === curPage) syncEditorWithPage();
+          updateVisionStatus();
+        }
+        toastFn(`✓ 大模型批量识图完成，共转写 ${done} 页`);
+      } catch (err) {
+        toastFn(`批量识图中断（已完成 ${done} 页）：${err.message}`);
+      } finally {
+        busy = false;
+        btn.disabled = false;
+        btn.textContent = '⚡ 批量识别多页';
+        syncEditorWithPage();
+      }
+    });
+
+    fontSelEl.addEventListener('change', () => { selectedFontId = fontSelEl.value; });
+    document.getElementById('vis-fontsize-sel').addEventListener('change', (e) => { baseFontSize = Number(e.target.value) || 10.8; });
+    document.querySelectorAll('input[name="vis-save-mode"]').forEach(r => {
+      r.addEventListener('change', () => {
+        saveMode = r.value === 'overwrite' ? 'overwrite' : 'copy';
+        document.getElementById('vis-copy-title').style.display = saveMode === 'copy' ? '' : 'none';
+      });
+    });
+
+    // 重排生成 100% 纯矢量高清 PDF
+    saveBtn.addEventListener('click', async () => {
+      if (busy) return;
+      const payload = {};
+      for (const [k, v] of Object.entries(mdByPage)) {
+        if (String(v || '').trim()) payload[k] = String(v).trim();
+      }
+      if (!Object.keys(payload).length) return toastFn('请先让大模型识别至少 1 页文字');
+
+      busy = true;
+      saveBtn.disabled = true;
+      const oldHtml = saveBtn.innerHTML;
+      saveBtn.innerHTML = `<span class="eb-spinner"></span> 正在排版生成纯矢量 PDF...`;
+      try {
+        const res = await api(saveEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            markdownByPage: payload,
+            assetsByPage,
+            fontId: selectedFontId,
+            baseFontSize,
+            saveMode,
+            newTitle: document.getElementById('vis-copy-title').value.trim()
+          })
+        });
+        cleanup();
+        await refreshCoreData();
+        renderShell();
+        toastFn(`✓ 已重排生成 ${res.editedPages} 页 100% 纯矢量高清 PDF（文字/表格无限放大清晰、可选中复制）`);
+      } catch (err) {
+        toastFn(`生成失败：${err.message}`);
+        busy = false;
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = oldHtml;
+      }
+    });
+
+    try {
+      const [cfgRes, fontRes, pdfjs] = await Promise.all([
+        api('/api/ebooks/vision/config'),
+        api('/api/ebooks/ocr/fonts'),
+        getPdfJs()
+      ]);
+      if (cfgRes?.config) {
+        visionCfg = cfgRes.config;
+        document.getElementById('vis-cfg-url').value = visionCfg.baseUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+        document.getElementById('vis-cfg-model').value = visionCfg.model || 'qwen3.8-flash';
+        if (!visionCfg.hasApiKey) cfgBoxEl.style.display = '';
+      }
+      updateCfgBadge();
+
+      const fonts = fontRes?.fonts || [];
+      if (fonts.length > 0) {
+        selectedFontId = fonts[0].id;
+        fontSelEl.innerHTML = fonts.map(f => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('');
+      } else {
+        fontSelEl.innerHTML = '<option value="">未检测到可用 TTF 字体</option>';
+      }
+
+      doc = await pdfjs.getDocument(pdfDocParams(pdfUrl)).promise;
+      totalPages = doc.numPages || 1;
+      curPage = Math.max(1, Math.min(totalPages, curPage));
+      pgInputEl.max = String(totalPages);
+      await renderLeftPage();
+    } catch (err) {
+      stageEl.innerHTML = `<div style="color:#fca5a5;padding:40px;">加载 PDF 失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  /** PDF 清晰度增强（原位矢量文字覆盖：支持离线定位 + 大模型视觉精校） */
+  async function openPdfOcrVectorModal(target, initialPage = 1) {
+    const kind = target.kind === 'book' ? 'book' : 'generated';
+    const item = target.item;
+    const ver = encodeURIComponent(item.file_path || item.updated_at || '');
+    const pdfUrl = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/file?v=${ver}`
+      : `/api/ebooks/generated/${item.id}/file?v=${ver}`;
+    const saveEndpoint = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/enhance-text`
+      : `/api/ebooks/generated/${item.id}/enhance-text`;
+
+    let curPage = Math.max(1, Number(initialPage) || 1);
+    let totalPages = Math.max(1, item.page_count || 1);
+    let zoom = 1.0;
+    let toolMode = 'select'; // 'select' | 'region' | 'manual' | 'eyedropper'
+    let showPreview = true;
+    let compareOrig = false;
+    let defaultBgColor = '#ffffff';
+    let defaultTextColor = '#111111';
+    let globalFontScale = 1.0;
+    let selectedFontId = '';
+    let availFonts = [];
+    let saveMode = 'overwrite';
+    let doc = null;
+    let selectedBlockId = null;
+    let busyOcr = false;
+
+    // 每页识别/编辑后的矢量文字块：{ [pageNum]: [{ id, text, x, y, w, h, fontScale, align, color, bgColor, bgEnabled }] }
+    const blocksByPage = {};
+    const getPageBlocks = (pg) => {
+      if (!blocksByPage[pg]) blocksByPage[pg] = [];
+      return blocksByPage[pg];
+    };
+
+    const CSS_FONT_MAP = {
+      'noto-serif': '"Noto Serif SC", "SimSun", "STSong", serif',
+      'simfang': '"FangSong", "STFangsong", serif',
+      'deng': '"DengXian", "Microsoft YaHei", sans-serif',
+      'noto-sans': '"Noto Sans SC", "Microsoft YaHei", sans-serif',
+      'simhei': '"SimHei", "Heiti SC", sans-serif',
+      'simkai': '"KaiTi", "STKaiti", serif',
+      'deng-bold': '"DengXian", "SimHei", sans-serif'
+    };
+    const getCssFont = (fid) => CSS_FONT_MAP[fid] || '"Noto Serif SC", "SimSun", "Microsoft YaHei", sans-serif';
+
+    openModal(`
+      <div class="modal-header" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+        <div>
+          <h3 style="font-size:16.5px;font-weight:900;">✨ PDF 提高清晰度（OCR 矢量文字重绘）· ${esc(item.title)}</h3>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+            先离线识别模糊扫描文字，核对/修正后以<strong>真正可缩放、可选中的高清矢量中文字体</strong>写回 PDF，保留原有表格与插图
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="enh-zout" style="padding:4px 9px;">－</button>
+          <span id="enh-zlbl" style="font-family:var(--font-mono);font-size:12.5px;min-width:44px;text-align:center;font-weight:700;">100%</span>
+          <button type="button" class="btn" id="enh-zin" style="padding:4px 9px;">＋</button>
+          <button type="button" class="btn" id="enh-zfit" style="padding:4px 9px;font-size:12px;">适应窗口</button>
+          <button type="button" class="btn" id="enh-close" style="padding:4px 11px;font-size:12.5px;">取消</button>
+        </div>
+      </div>
+
+      <div class="eb-enh-mode-tabs">
+        <button type="button" class="eb-enh-mode-tab" id="enh-tab-direct">✨ 直接高清增强（免改字）</button>
+        <button type="button" class="eb-enh-mode-tab" id="enh-tab-vision">🤖 大模型识图转纯矢量 PDF</button>
+        <button type="button" class="eb-enh-mode-tab active" id="enh-tab-ocr">🔤 原位矢量文字覆盖</button>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#0f172a;color:#fff;padding:8px 14px;border-radius:12px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost-dark" id="enh-prev" style="padding:4px 10px;font-size:12px;">◀ 上一页</button>
+          <span style="font-size:12px;color:#cbd5e1;">第</span>
+          <input id="enh-pg-in" class="eb-page-jump-input" type="number" min="1" max="${totalPages}" value="${curPage}" />
+          <span id="enh-pg-total" style="font-size:12px;color:#cbd5e1;">/ ${totalPages} 页</span>
+          <button type="button" class="btn btn-ghost-dark" id="enh-next" style="padding:4px 10px;font-size:12px;">下一页 ▶</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="enh-status" style="font-size:12px;color:#fdba74;font-weight:700;">本页 0 个文字块 · 全书共 0 页已处理</span>
+          <button type="button" class="btn btn-ghost-dark" id="enh-batch-ocr" style="padding:4px 10px;font-size:12px;" title="按页码范围自动逐页离线识别文字">⚡ 批量识别多页</button>
+        </div>
+      </div>
+
+      <div class="eb-fe-toolbar">
+        <div class="eb-fe-group">
+          <button type="button" class="btn btn-eb" id="enh-ocr-page" style="padding:5px 12px;font-size:12.5px;" title="高清渲染当前页并自动识别全部模糊文字">🔍 识别本页全部文字</button>
+          <button type="button" class="btn eb-fe-tool" id="enh-mode-region" title="拖动框选页面上局部模糊的文字区域进行高精度识别">⬜ 框选区域识别</button>
+          <button type="button" class="btn eb-fe-tool active" id="enh-mode-select" title="点击选中、拖动位置或拖拽右下角调整文字块大小">🖱 选中/微调</button>
+          <button type="button" class="btn eb-fe-tool" id="enh-mode-manual" title="拖动拉框手动添加清晰的矢量文字（适合补录符号或公式）">➕ 手动加字</button>
+          <button type="button" class="btn eb-fe-tool" id="enh-mode-dropper" title="点击页面背景吸取底色，使遮盖层无缝融合">💧 吸底色</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;color:#9a3412;background:#ffedd5;padding:3px 8px;border-radius:7px;cursor:pointer;" title="勾选后先定位坐标，再交由视觉大模型对照原图精校所有文字并剔除误检噪点">
+            <input type="checkbox" id="enh-use-vision" /> 🤖 大模型精校
+          </label>
+        </div>
+
+        <div class="eb-fe-group">
+          <span style="font-size:12px;color:var(--text-secondary);">矢量字体</span>
+          <select id="enh-font-sel" style="padding:4px 8px;border-radius:8px;border:1px solid var(--border-subtle);font-size:12px;background:#fff;">
+            <option value="">正在检测本机中文字体...</option>
+          </select>
+        </div>
+
+        <div class="eb-fe-group">
+          <span style="font-size:12px;color:var(--text-secondary);">字色</span>
+          <input type="color" id="enh-text-color" class="eb-fe-color-dot" value="#111111" title="矢量文字颜色" />
+          <span style="font-size:12px;color:var(--text-secondary);">底色</span>
+          <input type="color" id="enh-bg-color" class="eb-fe-color-dot" value="#ffffff" title="覆盖模糊旧字的背景色" />
+        </div>
+
+        <div class="eb-fe-group">
+          <span style="font-size:12px;color:var(--text-secondary);">字号</span>
+          <button type="button" class="btn" id="enh-scale-down" style="padding:3px 7px;font-size:11.5px;">A-</button>
+          <span id="enh-scale-lbl" style="font-family:var(--font-mono);font-size:12px;min-width:38px;text-align:center;">100%</span>
+          <button type="button" class="btn" id="enh-scale-up" style="padding:3px 7px;font-size:11.5px;">A+</button>
+        </div>
+
+        <div class="eb-fe-group" style="margin-left:auto;">
+          <button type="button" class="btn" id="enh-compare" style="padding:4px 10px;font-size:12px;" title="按住或点击对比原模糊扫描页">👁 按住对比原图</button>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="enh-show-preview" checked /> 矢量预览
+          </label>
+        </div>
+      </div>
+
+      <div class="eb-ocr-layout">
+        <div class="eb-ocr-stage" id="enh-stage">
+          <div style="color:#94a3b8;padding:80px 40px;">正在加载 PDF 页面...</div>
+        </div>
+
+        <aside class="eb-ocr-sidebar">
+          <div class="eb-ocr-sidebar-head">
+            <strong id="enh-list-title" style="font-size:13px;">本页识别文字（0 处）</strong>
+            <button type="button" class="btn btn-danger-soft" id="enh-clear-pg" style="padding:3px 8px;font-size:11.5px;" disabled>清空本页</button>
+          </div>
+          <div class="eb-ocr-list" id="enh-list">
+            <div style="padding:26px 12px;text-align:center;color:var(--text-muted);font-size:12.5px;line-height:1.7;">
+              点击上方 <strong>「🔍 识别本页全部文字」</strong> 或 <strong>「⬜ 框选区域识别」</strong> 开始识别。<br/>
+              识别后可在此逐条校对修正文字，再以高清矢量字体写回 PDF。
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div style="margin-top:12px;padding:10px 12px;background:var(--bg-surface-soft);border:1px solid var(--border-subtle);border-radius:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:12.5px;">
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+              <input type="radio" name="enh-save-mode" value="overwrite" checked /> 覆盖更新当前 PDF
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+              <input type="radio" name="enh-save-mode" value="copy" /> 另存为新 PDF 副本
+            </label>
+            <input id="enh-copy-title" type="text" value="${esc(item.title)}（矢量高清版）" style="display:none;padding:4px 9px;border-radius:8px;border:1px solid var(--border-subtle);font-size:12.5px;min-width:220px;" />
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+            <input type="checkbox" id="enh-whiten-bg" />
+            同时漂白去灰已处理页面的底色（适合底灰较重的扫描件；默认不勾选，100% 保留原 PDF 底层并叠加纯矢量文字）
+          </label>
+        </div>
+        <button type="button" class="btn btn-eb" id="enh-save-btn" style="padding:8px 18px;font-size:13.5px;" disabled>
+          💾 写入矢量文字并保存 PDF
+        </button>
+      </div>
+    `, 'xl');
+
+    const cleanup = () => {
+      if (doc) {
+        try { doc.destroy(); } catch (_) {}
+        doc = null;
+      }
+      closeModal();
+    };
+    document.getElementById('enh-close').addEventListener('click', cleanup);
+    document.getElementById('enh-tab-direct').addEventListener('click', () => {
+      if (busyOcr) return;
+      const pg = curPage;
+      cleanup();
+      openPdfDirectClarityModal(target, pg);
+    });
+    document.getElementById('enh-tab-vision').addEventListener('click', () => {
+      if (busyOcr) return;
+      const pg = curPage;
+      cleanup();
+      openPdfVisionTextModal(target, pg);
+    });
+
+    const stageEl = document.getElementById('enh-stage');
+    const listEl = document.getElementById('enh-list');
+    const statusEl = document.getElementById('enh-status');
+    const saveBtn = document.getElementById('enh-save-btn');
+    const clearPgBtn = document.getElementById('enh-clear-pg');
+    const listTitleEl = document.getElementById('enh-list-title');
+    const fontSelEl = document.getElementById('enh-font-sel');
+    const pgInputEl = document.getElementById('enh-pg-in');
+
+    let baseCanvas = null;
+    let ovCanvas = null;
+    let dispW = 0;
+    let dispH = 0;
+    let dragState = null;
+
+    // 对比度拉伸预处理：将暗淡灰字压黑、灰底漂白，显著提升离线 OCR 准确率
+    function enhanceCanvasForOcr(canvas) {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      const blackPt = 52;
+      const whitePt = 216;
+      const span = Math.max(1, whitePt - blackPt);
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        let v = ((lum - blackPt) / span) * 255;
+        if (v < 0) v = 0;
+        else if (v > 255) v = 255;
+        // 轻微 S 曲线增强字迹锐利度
+        v = v < 145 ? Math.max(0, v * 0.88) : Math.min(255, 145 + (v - 145) * 1.15);
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    // 可选底图漂白去灰（保留彩色与黑色线条，仅漂白浅灰扫描底噪）
+    async function renderWhitenedPageDataUrl(pageNum) {
+      const page = await doc.getPage(pageNum);
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.min(2.6, Math.max(1.6, 1750 / Math.max(1, baseVp.width)));
+      const vp = page.getViewport({ scale });
+      const c = document.createElement('canvas');
+      c.width = Math.floor(vp.width);
+      c.height = Math.floor(vp.height);
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const imgData = ctx.getImageData(0, 0, c.width, c.height);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i]; const g = d[i + 1]; const b = d[i + 2];
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        // 低饱和度浅灰扫描底色漂白为纯白，黑灰线条适当加深
+        if (maxC - minC < 24) {
+          if (lum > 212) {
+            d[i] = d[i + 1] = d[i + 2] = 255;
+          } else if (lum < 180) {
+            const k = Math.max(0, (lum - 25) * 0.92);
+            d[i] = d[i + 1] = d[i + 2] = k;
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return c.toDataURL('image/jpeg', 0.92);
+    }
+
+    // 高清渲染页面或局部框选区用于离线 OCR
+    async function renderForOcr(pageNum, region = null) {
+      const page = await doc.getPage(pageNum);
+      const baseVp = page.getViewport({ scale: 1 });
+      const targetFullW = region ? Math.min(3400, Math.max(2400, 1400 / Math.max(0.25, region.w))) : 2300;
+      const scale = Math.min(4.5, Math.max(2.0, targetFullW / Math.max(1, baseVp.width)));
+      const vp = page.getViewport({ scale });
+      const fullCanvas = document.createElement('canvas');
+      fullCanvas.width = Math.floor(vp.width);
+      fullCanvas.height = Math.floor(vp.height);
+      const fctx = fullCanvas.getContext('2d', { willReadFrequently: true });
+      fctx.fillStyle = '#ffffff';
+      fctx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
+      await page.render({ canvasContext: fctx, viewport: vp }).promise;
+
+      let outCanvas = fullCanvas;
+      if (region) {
+        const sx = Math.max(0, Math.floor(region.x * fullCanvas.width));
+        const sy = Math.max(0, Math.floor(region.y * fullCanvas.height));
+        const sw = Math.max(16, Math.min(fullCanvas.width - sx, Math.ceil(region.w * fullCanvas.width)));
+        const sh = Math.max(16, Math.min(fullCanvas.height - sy, Math.ceil(region.h * fullCanvas.height)));
+        outCanvas = document.createElement('canvas');
+        outCanvas.width = sw;
+        outCanvas.height = sh;
+        const octx = outCanvas.getContext('2d', { willReadFrequently: true });
+        octx.fillStyle = '#ffffff';
+        octx.fillRect(0, 0, sw, sh);
+        octx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      }
+
+      enhanceCanvasForOcr(outCanvas);
+      return outCanvas.toDataURL('image/png');
+    }
+
+    function updateSummary() {
+      const curBlocks = getPageBlocks(curPage).filter(b => String(b.text || '').trim().length > 0);
+      let totalEditedPages = 0;
+      let totalBlocks = 0;
+      for (const arr of Object.values(blocksByPage)) {
+        const valid = arr.filter(b => String(b.text || '').trim().length > 0);
+        if (valid.length > 0) {
+          totalEditedPages++;
+          totalBlocks += valid.length;
+        }
+      }
+      statusEl.textContent = `本页 ${curBlocks.length} 个文字块 · 全书共 ${totalEditedPages} 页 / ${totalBlocks} 处矢量文字`;
+      listTitleEl.textContent = `本页识别文字（${getPageBlocks(curPage).length} 处）`;
+      clearPgBtn.disabled = getPageBlocks(curPage).length === 0;
+      saveBtn.disabled = totalBlocks === 0 || busyOcr;
+    }
+
+    function setToolMode(next) {
+      toolMode = next;
+      const map = {
+        select: 'enh-mode-select',
+        region: 'enh-mode-region',
+        manual: 'enh-mode-manual',
+        eyedropper: 'enh-mode-dropper'
+      };
+      for (const [m, id] of Object.entries(map)) {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('active', m === next);
+      }
+      if (ovCanvas) {
+        ovCanvas.classList.toggle('eb-cursor-crosshair', next === 'region' || next === 'manual');
+        ovCanvas.classList.toggle('eb-cursor-dropper', next === 'eyedropper');
+        ovCanvas.style.cursor = (next === 'region' || next === 'manual' || next === 'eyedropper') ? '' : 'default';
+      }
+    }
+
+    function redrawOverlay() {
+      if (!ovCanvas) return;
+      const ctx = ovCanvas.getContext('2d');
+      ctx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+      if (compareOrig || !showPreview) {
+        // 仅绘制当前框选虚线
+        if (dragState && (dragState.kind === 'region' || dragState.kind === 'manual')) {
+          const r = dragState.rect;
+          if (r && r.w > 0.002 && r.h > 0.002) {
+            ctx.save();
+            ctx.strokeStyle = '#ea580c';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([6, 4]);
+            ctx.fillStyle = 'rgba(234, 88, 12, 0.12)';
+            ctx.fillRect(r.x * dispW, r.y * dispH, r.w * dispW, r.h * dispH);
+            ctx.strokeRect(r.x * dispW, r.y * dispH, r.w * dispW, r.h * dispH);
+            ctx.restore();
+          }
+        }
+        return;
+      }
+
+      const blocks = getPageBlocks(curPage);
+      const cssFont = getCssFont(selectedFontId);
+      const isBoldFont = selectedFontId === 'deng-bold';
+
+      for (const blk of blocks) {
+        const bx = blk.x * dispW;
+        const by = blk.y * dispH;
+        const bw = blk.w * dispW;
+        const bh = blk.h * dispH;
+        const isSel = blk.id === selectedBlockId;
+
+        if (blk.bgEnabled !== false) {
+          ctx.fillStyle = blk.bgColor || defaultBgColor || '#ffffff';
+          ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+        }
+
+        const lines = String(blk.text || '').split('\n').map(s => s.trim()).filter(Boolean);
+        if (lines.length > 0) {
+          const lineBoxH = bh / lines.length;
+          const baseSize = Math.max(7, Math.min(72, lineBoxH * 0.84 * globalFontScale * (Number(blk.fontScale) || 1.0)));
+          ctx.fillStyle = blk.color || defaultTextColor || '#111111';
+          ctx.textBaseline = 'middle';
+
+          for (let li = 0; li < lines.length; li++) {
+            const lineTxt = lines[li];
+            let fs = baseSize;
+            ctx.font = `${isBoldFont ? '700 ' : ''}${fs}px ${cssFont}`;
+            const measured = ctx.measureText(lineTxt).width;
+            if (measured > bw * 1.12 && bw > 10) {
+              fs = Math.max(6, fs * ((bw * 1.06) / measured));
+              ctx.font = `${isBoldFont ? '700 ' : ''}${fs}px ${cssFont}`;
+            }
+            const tw = ctx.measureText(lineTxt).width;
+            let tx = bx;
+            if (blk.align === 'center') tx = bx + (bw - tw) / 2;
+            else if (blk.align === 'right') tx = bx + (bw - tw);
+            const ty = by + li * lineBoxH + lineBoxH / 2;
+            ctx.fillText(lineTxt, tx, ty);
+          }
+        }
+
+        // 细边框提示可编辑区域
+        ctx.save();
+        ctx.strokeStyle = isSel ? '#ea580c' : 'rgba(37, 99, 235, 0.32)';
+        ctx.lineWidth = isSel ? 2 : 1;
+        if (!isSel) ctx.setLineDash([3, 3]);
+        ctx.strokeRect(bx, by, bw, bh);
+        if (isSel) {
+          ctx.fillStyle = '#ea580c';
+          ctx.fillRect(bx + bw - 5, by + bh - 5, 8, 8);
+        }
+        ctx.restore();
+      }
+
+      if (dragState && (dragState.kind === 'region' || dragState.kind === 'manual')) {
+        const r = dragState.rect;
+        if (r && r.w > 0.002 && r.h > 0.002) {
+          ctx.save();
+          ctx.strokeStyle = '#ea580c';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 4]);
+          ctx.fillStyle = 'rgba(234, 88, 12, 0.12)';
+          ctx.fillRect(r.x * dispW, r.y * dispH, r.w * dispW, r.h * dispH);
+          ctx.strokeRect(r.x * dispW, r.y * dispH, r.w * dispW, r.h * dispH);
+          ctx.restore();
+        }
+      }
+    }
+
+    function renderSidebarList(focusId = null) {
+      const blocks = getPageBlocks(curPage);
+      if (!blocks.length) {
+        listEl.innerHTML = `
+          <div style="padding:26px 12px;text-align:center;color:var(--text-muted);font-size:12.5px;line-height:1.7;">
+            本页暂无矢量文字块。<br/>
+            点击 <strong>「🔍 识别本页全部文字」</strong> 或 <strong>「⬜ 框选区域识别」</strong> 自动提取文字，或用 <strong>「➕ 手动加字」</strong> 添加。
+          </div>
+        `;
+        updateSummary();
+        return;
+      }
+
+      listEl.innerHTML = blocks.map((blk, idx) => `
+        <div class="eb-ocr-card ${blk.id === selectedBlockId ? 'active' : ''}" data-card-id="${esc(blk.id)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+            <span style="font-size:11px;font-weight:800;color:var(--eb-primary);font-family:var(--font-mono);">#${idx + 1}</span>
+            <span style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">字号 ${Math.round((Number(blk.fontScale) || 1) * 100)}%</span>
+          </div>
+          <textarea data-edit-text="${esc(blk.id)}" rows="1">${esc(blk.text)}</textarea>
+          <div class="eb-ocr-card-meta">
+            <div style="display:flex;gap:3px;">
+              <button type="button" class="eb-ocr-mini-btn" data-blk-act="smaller" data-bid="${esc(blk.id)}" title="缩小此块字号">A-</button>
+              <button type="button" class="eb-ocr-mini-btn" data-blk-act="larger" data-bid="${esc(blk.id)}" title="放大此块字号">A+</button>
+              <button type="button" class="eb-ocr-mini-btn ${blk.align === 'left' || !blk.align ? 'active' : ''}" data-blk-act="left" data-bid="${esc(blk.id)}">左</button>
+              <button type="button" class="eb-ocr-mini-btn ${blk.align === 'center' ? 'active' : ''}" data-blk-act="center" data-bid="${esc(blk.id)}">中</button>
+              <button type="button" class="eb-ocr-mini-btn ${blk.align === 'right' ? 'active' : ''}" data-blk-act="right" data-bid="${esc(blk.id)}">右</button>
+            </div>
+            <div style="display:flex;gap:3px;">
+              <button type="button" class="eb-ocr-mini-btn ${blk.bgEnabled !== false ? 'active' : ''}" data-blk-act="toggle-bg" data-bid="${esc(blk.id)}" title="是否用背景色遮盖底层的模糊旧字">遮旧字</button>
+              <button type="button" class="eb-ocr-mini-btn danger" data-blk-act="del" data-bid="${esc(blk.id)}" title="删除此文字块">删</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('[data-edit-text]').forEach(ta => {
+        const bid = ta.dataset.editText;
+        ta.addEventListener('focus', () => {
+          if (selectedBlockId !== bid) {
+            selectedBlockId = bid;
+            listEl.querySelectorAll('.eb-ocr-card').forEach(c => c.classList.toggle('active', c.dataset.cardId === bid));
+            redrawOverlay();
+          }
+        });
+        ta.addEventListener('input', () => {
+          const blk = getPageBlocks(curPage).find(x => x.id === bid);
+          if (blk) {
+            blk.text = ta.value;
+            redrawOverlay();
+            updateSummary();
+          }
+        });
+      });
+
+      listEl.querySelectorAll('[data-blk-act]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const bid = btn.dataset.bid;
+          const act = btn.dataset.blkAct;
+          const arr = getPageBlocks(curPage);
+          const idx = arr.findIndex(x => x.id === bid);
+          if (idx < 0) return;
+          const blk = arr[idx];
+          if (act === 'del') {
+            arr.splice(idx, 1);
+            if (selectedBlockId === bid) selectedBlockId = null;
+          } else if (act === 'smaller') {
+            blk.fontScale = Math.max(0.5, +((Number(blk.fontScale) || 1) - 0.1).toFixed(2));
+          } else if (act === 'larger') {
+            blk.fontScale = Math.min(2.4, +((Number(blk.fontScale) || 1) + 0.1).toFixed(2));
+          } else if (act === 'left' || act === 'center' || act === 'right') {
+            blk.align = act;
+          } else if (act === 'toggle-bg') {
+            blk.bgEnabled = blk.bgEnabled === false;
+          }
+          renderSidebarList();
+          redrawOverlay();
+        });
+      });
+
+      if (focusId) {
+        const card = listEl.querySelector(`.eb-ocr-card[data-card-id="${CSS.escape(focusId)}"]`);
+        if (card) {
+          card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          const ta = card.querySelector('textarea');
+          if (ta) ta.focus();
+        }
+      }
+      updateSummary();
+    }
+
+    function getCanvasNormPt(e) {
+      const rect = ovCanvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+        y: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
+      };
+    }
+
+    async function runOcrForCurrentPage(region = null) {
+      if (!doc || busyOcr) return;
+      busyOcr = true;
+      const ocrBtn = document.getElementById('enh-ocr-page');
+      const oldText = ocrBtn.innerHTML;
+      ocrBtn.disabled = true;
+      ocrBtn.innerHTML = `<span class="eb-spinner"></span> 正在识别第 ${curPage} 页...`;
+      updateSummary();
+
+      try {
+        const dataUrl = await renderForOcr(curPage, region);
+        const useVisionLlm = Boolean(document.getElementById('enh-use-vision')?.checked);
+        const res = await api('/api/ebooks/ocr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ imageDataUrl: dataUrl, region, useVisionLlm })
+        });
+        const newBlocks = (res.blocks || []).map(b => ({
+          ...b,
+          color: defaultTextColor,
+          bgColor: defaultBgColor,
+          bgEnabled: true
+        }));
+        if (!region) {
+          blocksByPage[curPage] = newBlocks;
+        } else {
+          blocksByPage[curPage] = [...getPageBlocks(curPage), ...newBlocks];
+        }
+        selectedBlockId = newBlocks[0]?.id || null;
+        renderSidebarList();
+        redrawOverlay();
+        if (newBlocks.length === 0) {
+          toastFn('该区域未识别到文字，可放大或改用「手动加字」');
+        } else if (useVisionLlm) {
+          toastFn(`✓ 大模型精校完成：保留 ${newBlocks.length} 处文字（修正 ${res.correctedCount || 0} 处，剔除噪点 ${res.removedCount || 0} 处）`);
+        } else {
+          toastFn(`✓ 已识别 ${newBlocks.length} 个文字块，可在右侧核对修正错别字`);
+        }
+      } catch (err) {
+        toastFn(`识别失败：${err.message}`);
+      } finally {
+        busyOcr = false;
+        ocrBtn.disabled = false;
+        ocrBtn.innerHTML = oldText;
+        updateSummary();
+      }
+    }
+
+    async function renderPage() {
+      if (!doc) return;
+      document.getElementById('enh-zlbl').textContent = `${Math.round(zoom * 100)}%`;
+      pgInputEl.value = String(curPage);
+      document.getElementById('enh-pg-total').textContent = `/ ${totalPages} 页`;
+
+      const page = await doc.getPage(curPage);
+      const baseVp = page.getViewport({ scale: 1 });
+      const stageInnerW = Math.max(460, stageEl.clientWidth - 36);
+      const scale = (Math.min(760, stageInnerW) * zoom) / Math.max(1, baseVp.width);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const vp = page.getViewport({ scale: scale * dpr });
+
+      dispW = Math.floor(baseVp.width * scale);
+      dispH = Math.floor(baseVp.height * scale);
+
+      const wrap = document.createElement('div');
+      wrap.style.position = 'relative';
+      wrap.style.width = `${dispW}px`;
+      wrap.style.height = `${dispH}px`;
+      wrap.style.boxShadow = '0 12px 32px rgba(0,0,0,0.45)';
+      wrap.style.background = '#fff';
+      wrap.style.flexShrink = '0';
+
+      baseCanvas = document.createElement('canvas');
+      baseCanvas.width = Math.floor(vp.width);
+      baseCanvas.height = Math.floor(vp.height);
+      baseCanvas.style.width = `${dispW}px`;
+      baseCanvas.style.height = `${dispH}px`;
+      baseCanvas.style.display = 'block';
+      const bctx = baseCanvas.getContext('2d', { willReadFrequently: true });
+      bctx.fillStyle = '#ffffff';
+      bctx.fillRect(0, 0, baseCanvas.width, baseCanvas.height);
+      await page.render({ canvasContext: bctx, viewport: vp }).promise;
+
+      ovCanvas = document.createElement('canvas');
+      ovCanvas.width = dispW;
+      ovCanvas.height = dispH;
+      ovCanvas.style.position = 'absolute';
+      ovCanvas.style.inset = '0';
+      ovCanvas.style.width = `${dispW}px`;
+      ovCanvas.style.height = `${dispH}px`;
+      ovCanvas.classList.toggle('eb-cursor-crosshair', toolMode === 'region' || toolMode === 'manual');
+      ovCanvas.classList.toggle('eb-cursor-dropper', toolMode === 'eyedropper');
+      ovCanvas.style.cursor = (toolMode === 'region' || toolMode === 'manual' || toolMode === 'eyedropper') ? '' : 'default';
+
+      ovCanvas.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || busyOcr) return;
+        const pt = getCanvasNormPt(e);
+
+        if (toolMode === 'eyedropper') {
+          const px = Math.min(baseCanvas.width - 1, Math.max(0, Math.floor(pt.x * baseCanvas.width)));
+          const py = Math.min(baseCanvas.height - 1, Math.max(0, Math.floor(pt.y * baseCanvas.height)));
+          const data = baseCanvas.getContext('2d').getImageData(px, py, 1, 1).data;
+          const hex = '#' + [data[0], data[1], data[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+          defaultBgColor = hex;
+          document.getElementById('enh-bg-color').value = hex;
+          for (const b of getPageBlocks(curPage)) b.bgColor = hex;
+          redrawOverlay();
+          setToolMode('select');
+          toastFn(`✓ 已吸取背景色 ${hex.toUpperCase()} 并应用到本页`);
+          return;
+        }
+
+        if (toolMode === 'region' || toolMode === 'manual') {
+          dragState = { kind: toolMode, start: pt, rect: { x: pt.x, y: pt.y, w: 0, h: 0 } };
+          return;
+        }
+
+        // select 模式：检测是否命中某文字块或其右下角缩放手柄
+        const blocks = getPageBlocks(curPage);
+        for (let i = blocks.length - 1; i >= 0; i--) {
+          const blk = blocks[i];
+          const hx = blk.x + blk.w;
+          const hy = blk.y + blk.h;
+          const nearHandle = blk.id === selectedBlockId
+            && Math.abs((pt.x - hx) * dispW) <= 9
+            && Math.abs((pt.y - hy) * dispH) <= 9;
+          if (nearHandle) {
+            dragState = { kind: 'resize', blk, start: pt, origW: blk.w, origH: blk.h };
+            return;
+          }
+          if (pt.x >= blk.x && pt.x <= hx && pt.y >= blk.y && pt.y <= hy) {
+            selectedBlockId = blk.id;
+            dragState = { kind: 'move', blk, start: pt, origX: blk.x, origY: blk.y };
+            renderSidebarList(blk.id);
+            redrawOverlay();
+            return;
+          }
+        }
+        selectedBlockId = null;
+        renderSidebarList();
+        redrawOverlay();
+      });
+
+      ovCanvas.addEventListener('mousemove', (e) => {
+        if (!dragState) return;
+        const pt = getCanvasNormPt(e);
+        if (dragState.kind === 'region' || dragState.kind === 'manual') {
+          const x = Math.min(dragState.start.x, pt.x);
+          const y = Math.min(dragState.start.y, pt.y);
+          const w = Math.abs(pt.x - dragState.start.x);
+          const h = Math.abs(pt.y - dragState.start.y);
+          dragState.rect = { x, y, w, h };
+          redrawOverlay();
+        } else if (dragState.kind === 'move') {
+          const dx = pt.x - dragState.start.x;
+          const dy = pt.y - dragState.start.y;
+          dragState.blk.x = Math.max(0, Math.min(1 - dragState.blk.w, dragState.origX + dx));
+          dragState.blk.y = Math.max(0, Math.min(1 - dragState.blk.h, dragState.origY + dy));
+          redrawOverlay();
+        } else if (dragState.kind === 'resize') {
+          const dx = pt.x - dragState.start.x;
+          const dy = pt.y - dragState.start.y;
+          dragState.blk.w = Math.max(0.015, Math.min(1 - dragState.blk.x, dragState.origW + dx));
+          dragState.blk.h = Math.max(0.01, Math.min(1 - dragState.blk.y, dragState.origH + dy));
+          redrawOverlay();
+        }
+      });
+
+      const finishDrag = async () => {
+        if (!dragState) return;
+        const st = dragState;
+        dragState = null;
+        if (st.kind === 'region' && st.rect.w > 0.01 && st.rect.h > 0.008) {
+          redrawOverlay();
+          await runOcrForCurrentPage(st.rect);
+        } else if (st.kind === 'manual' && st.rect.w > 0.01 && st.rect.h > 0.008) {
+          const newBlk = {
+            id: `tb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            text: '在此输入清晰文字',
+            x: +st.rect.x.toFixed(5),
+            y: +st.rect.y.toFixed(5),
+            w: +st.rect.w.toFixed(5),
+            h: +st.rect.h.toFixed(5),
+            fontScale: 1.0,
+            align: 'left',
+            color: defaultTextColor,
+            bgColor: defaultBgColor,
+            bgEnabled: true
+          };
+          getPageBlocks(curPage).push(newBlk);
+          selectedBlockId = newBlk.id;
+          setToolMode('select');
+          renderSidebarList(newBlk.id);
+          redrawOverlay();
+        } else {
+          redrawOverlay();
+        }
+      };
+      ovCanvas.addEventListener('mouseup', finishDrag);
+      ovCanvas.addEventListener('mouseleave', () => {
+        if (dragState && (dragState.kind === 'move' || dragState.kind === 'resize')) finishDrag();
+      });
+
+      wrap.appendChild(baseCanvas);
+      wrap.appendChild(ovCanvas);
+      stageEl.innerHTML = '';
+      stageEl.appendChild(wrap);
+      renderSidebarList();
+      redrawOverlay();
+    }
+
+    // 绑定顶部与工具栏事件
+    document.getElementById('enh-zout').addEventListener('click', () => { zoom = Math.max(0.5, +(zoom - 0.15).toFixed(2)); renderPage(); });
+    document.getElementById('enh-zin').addEventListener('click', () => { zoom = Math.min(2.2, +(zoom + 0.15).toFixed(2)); renderPage(); });
+    document.getElementById('enh-zfit').addEventListener('click', () => { zoom = 1.0; renderPage(); });
+
+    document.getElementById('enh-prev').addEventListener('click', () => { if (curPage > 1) { curPage--; selectedBlockId = null; renderPage(); } });
+    document.getElementById('enh-next').addEventListener('click', () => { if (curPage < totalPages) { curPage++; selectedBlockId = null; renderPage(); } });
+    pgInputEl.addEventListener('change', () => {
+      const p = Math.max(1, Math.min(totalPages, Math.floor(Number(pgInputEl.value) || 1)));
+      if (p !== curPage) { curPage = p; selectedBlockId = null; renderPage(); }
+    });
+
+    document.getElementById('enh-ocr-page').addEventListener('click', () => runOcrForCurrentPage(null));
+    document.getElementById('enh-mode-select').addEventListener('click', () => setToolMode('select'));
+    document.getElementById('enh-mode-region').addEventListener('click', () => setToolMode('region'));
+    document.getElementById('enh-mode-manual').addEventListener('click', () => setToolMode('manual'));
+    document.getElementById('enh-mode-dropper').addEventListener('click', () => setToolMode('eyedropper'));
+
+    fontSelEl.addEventListener('change', () => {
+      selectedFontId = fontSelEl.value;
+      redrawOverlay();
+    });
+
+    document.getElementById('enh-text-color').addEventListener('input', (e) => {
+      defaultTextColor = e.target.value || '#111111';
+      for (const b of getPageBlocks(curPage)) b.color = defaultTextColor;
+      redrawOverlay();
+    });
+    document.getElementById('enh-bg-color').addEventListener('input', (e) => {
+      defaultBgColor = e.target.value || '#ffffff';
+      for (const b of getPageBlocks(curPage)) b.bgColor = defaultBgColor;
+      redrawOverlay();
+    });
+
+    document.getElementById('enh-scale-down').addEventListener('click', () => {
+      globalFontScale = Math.max(0.6, +(globalFontScale - 0.08).toFixed(2));
+      document.getElementById('enh-scale-lbl').textContent = `${Math.round(globalFontScale * 100)}%`;
+      redrawOverlay();
+    });
+    document.getElementById('enh-scale-up').addEventListener('click', () => {
+      globalFontScale = Math.min(1.8, +(globalFontScale + 0.08).toFixed(2));
+      document.getElementById('enh-scale-lbl').textContent = `${Math.round(globalFontScale * 100)}%`;
+      redrawOverlay();
+    });
+
+    document.getElementById('enh-show-preview').addEventListener('change', (e) => {
+      showPreview = e.target.checked;
+      redrawOverlay();
+    });
+
+    const cmpBtn = document.getElementById('enh-compare');
+    cmpBtn.addEventListener('mousedown', () => { compareOrig = true; redrawOverlay(); });
+    cmpBtn.addEventListener('mouseup', () => { compareOrig = false; redrawOverlay(); });
+    cmpBtn.addEventListener('mouseleave', () => { if (compareOrig) { compareOrig = false; redrawOverlay(); } });
+
+    clearPgBtn.addEventListener('click', () => {
+      blocksByPage[curPage] = [];
+      selectedBlockId = null;
+      renderSidebarList();
+      redrawOverlay();
+    });
+
+    // 批量识别多页
+    document.getElementById('enh-batch-ocr').addEventListener('click', async () => {
+      if (!doc || busyOcr) return;
+      const defaultRange = totalPages <= 20 ? `1-${totalPages}` : `${curPage}-${Math.min(totalPages, curPage + 4)}`;
+      const expr = prompt(`请输入要批量离线 OCR 识别的页码范围（总计 ${totalPages} 页，如 1-5, 8）：`, defaultRange);
+      if (!expr) return;
+      const pages = parsePageRanges(expr, totalPages);
+      if (!pages.length) {
+        toastFn('未解析到有效页码');
+        return;
+      }
+      busyOcr = true;
+      const batchBtn = document.getElementById('enh-batch-ocr');
+      batchBtn.disabled = true;
+      updateSummary();
+      let done = 0;
+      let totalFound = 0;
+      try {
+        for (const pg of pages) {
+          batchBtn.textContent = `⏳ 正在识别 ${done + 1}/${pages.length}（第 ${pg} 页）...`;
+          const dataUrl = await renderForOcr(pg, null);
+          const useVisionLlm = Boolean(document.getElementById('enh-use-vision')?.checked);
+          const res = await api('/api/ebooks/ocr', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ imageDataUrl: dataUrl, useVisionLlm })
+          });
+          const found = (res.blocks || []).map(b => ({
+            ...b,
+            color: defaultTextColor,
+            bgColor: defaultBgColor,
+            bgEnabled: true
+          }));
+          blocksByPage[pg] = found;
+          totalFound += found.length;
+          done++;
+          if (pg === curPage) {
+            renderSidebarList();
+            redrawOverlay();
+          }
+          updateSummary();
+        }
+        toastFn(`✓ 批量识别完成：共 ${done} 页，识别出 ${totalFound} 处文字块`);
+      } catch (err) {
+        toastFn(`批量识别中断（已完成 ${done} 页）：${err.message}`);
+      } finally {
+        busyOcr = false;
+        batchBtn.disabled = false;
+        batchBtn.textContent = '⚡ 批量识别多页';
+        renderSidebarList();
+        redrawOverlay();
+      }
+    });
+
+    // 保存模式切换
+    document.querySelectorAll('input[name="enh-save-mode"]').forEach(r => {
+      r.addEventListener('change', () => {
+        saveMode = r.value === 'copy' ? 'copy' : 'overwrite';
+        document.getElementById('enh-copy-title').style.display = saveMode === 'copy' ? '' : 'none';
+      });
+    });
+
+    // 写入矢量文字并保存 PDF
+    saveBtn.addEventListener('click', async () => {
+      if (busyOcr) return;
+      const payloadPages = {};
+      for (const [pgStr, arr] of Object.entries(blocksByPage)) {
+        const valid = arr.filter(b => String(b.text || '').trim().length > 0);
+        if (valid.length > 0) payloadPages[pgStr] = valid;
+      }
+      const editedPageNums = Object.keys(payloadPages).map(Number);
+      if (editedPageNums.length === 0) {
+        toastFn('请先识别或添加至少一处矢量文字');
+        return;
+      }
+
+      saveBtn.disabled = true;
+      const origHtml = saveBtn.innerHTML;
+      saveBtn.innerHTML = `<span class="eb-spinner"></span> 正在嵌入矢量字体并保存...`;
+
+      try {
+        const whitenBg = document.getElementById('enh-whiten-bg').checked;
+        const bgImagesByPage = {};
+        if (whitenBg) {
+          for (let i = 0; i < editedPageNums.length; i++) {
+            const pg = editedPageNums[i];
+            saveBtn.innerHTML = `<span class="eb-spinner"></span> 正在漂白底色 ${i + 1}/${editedPageNums.length}...`;
+            bgImagesByPage[String(pg)] = await renderWhitenedPageDataUrl(pg);
+          }
+          saveBtn.innerHTML = `<span class="eb-spinner"></span> 正在写入矢量文字层...`;
+        }
+
+        const newTitle = document.getElementById('enh-copy-title').value.trim();
+        const res = await api(saveEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pages: payloadPages,
+            fontId: selectedFontId,
+            globalFontScale,
+            bgImagesByPage,
+            saveMode,
+            newTitle
+          })
+        });
+
+        cleanup();
+        await refreshCoreData();
+        renderShell();
+        toastFn(`✓ 已写入 ${res.totalBlocksApplied} 处高清矢量文字（共 ${res.editedPages} 页，文字可无限缩放与选中）`);
+      } catch (err) {
+        toastFn(`保存失败：${err.message}`);
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = origHtml;
+      }
+    });
+
+    // 初始化：加载可用矢量字体 + 大模型配置状态 + 加载 PDF
+    try {
+      const [fontRes, visCfgRes, pdfjs] = await Promise.all([
+        api('/api/ebooks/ocr/fonts'),
+        api('/api/ebooks/vision/config').catch(() => null),
+        getPdfJs()
+      ]);
+      const useVisEl = document.getElementById('enh-use-vision');
+      if (useVisEl && visCfgRes?.config?.hasApiKey) {
+        useVisEl.checked = true;
+      }
+      availFonts = fontRes.fonts || [];
+      if (availFonts.length > 0) {
+        selectedFontId = availFonts[0].id;
+        fontSelEl.innerHTML = availFonts.map(f => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('');
+      } else {
+        fontSelEl.innerHTML = '<option value="">未检测到可用 TTF 字体</option>';
+      }
+
+      doc = await pdfjs.getDocument(pdfDocParams(pdfUrl)).promise;
+      totalPages = doc.numPages || 1;
+      curPage = Math.max(1, Math.min(totalPages, curPage));
+      pgInputEl.max = String(totalPages);
+      await renderPage();
+    } catch (err) {
+      stageEl.innerHTML = `<div style="color:#fca5a5;padding:40px;">加载 PDF 失败：${esc(err.message)}</div>`;
+    }
+  }
+
   /** 内置离线 PDF 翻页预览弹窗 */
-  async function openPdfPreviewModal(pdfUrl, title, downloadUrl) {
+  async function openPdfPreviewModal(pdfUrl, title, downloadUrl, enhanceTarget = null) {
     let curPage = 1;
     let totalPages = 1;
     let zoom = 1.0;
@@ -3515,7 +6194,8 @@
           <h3 style="font-size:16px;font-weight:800;">${esc(title)}</h3>
           <div id="pv-meta" style="font-size:12px;color:var(--text-muted);margin-top:2px;">正在加载 PDF...</div>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          ${enhanceTarget ? `<button class="btn btn-primary-it" id="pv-enhance" style="padding:5px 12px;font-size:12px;" title="一键直接高清去灰锐化（零错字），或切换到 OCR 矢量文字重绘">✨ 提高清晰度</button>` : ''}
           <a class="btn btn-eb" href="${downloadUrl}" style="padding:5px 12px;font-size:12px;">⬇ 下载 PDF</a>
           <button class="btn" id="pv-close" style="padding:5px 10px;">✕</button>
         </div>
@@ -3545,6 +6225,14 @@
       closeModal();
     };
     document.getElementById('pv-close').addEventListener('click', cleanup);
+    const pvEnhanceBtn = document.getElementById('pv-enhance');
+    if (pvEnhanceBtn && enhanceTarget) {
+      pvEnhanceBtn.addEventListener('click', () => {
+        const targetPage = curPage;
+        cleanup();
+        openPdfEnhanceModal(enhanceTarget, targetPage);
+      });
+    }
 
     async function renderPage() {
       if (!doc) return;

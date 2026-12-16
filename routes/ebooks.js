@@ -17,6 +17,20 @@ const {
   pullFromBaidu,
   triggerAutoPushIfEnabled
 } = require('../db/baidu-sync');
+const {
+  getAvailableFonts,
+  recognizeImageDataUrl,
+  applyVectorTextToPdf,
+  replacePagesWithEnhancedImages
+} = require('../db/ocr-service');
+const {
+  getPublicVisionConfig,
+  saveVisionConfig,
+  testVisionConnection,
+  visionRefineOcrBlocks,
+  visionTranscribePageToMarkdown,
+  renderMarkdownPagesToVectorPdf
+} = require('../db/vision-llm');
 
 const router = express.Router();
 
@@ -997,6 +1011,733 @@ router.post('/generated/:id/erase', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err.message || '保存 PDF 擦除效果失败' });
+  }
+});
+
+// 新书库 PDF 删除指定页码（与原书编辑删页功能一致：支持覆盖原 PDF 或另存副本，无损重打包并同步更新封面）
+router.post('/generated/:id/delete-pages', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: 'PDF 记录不存在' });
+    }
+    const oldAbsPath = path.join(GENERATED_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const rawDel = Array.isArray(b.deletePages) ? b.deletePages : [];
+    const delSet = new Set(rawDel.map(n => Math.floor(Number(n))).filter(n => Number.isFinite(n) && n >= 1));
+    if (delSet.size === 0) {
+      return res.status(400).json({ error: '请至少选择 1 个要删除的页码' });
+    }
+
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const srcDoc = await PDFDocument.load(srcBytes, { ignoreEncryption: true });
+    const totalPages = srcDoc.getPageCount();
+
+    const keepIndices = [];
+    let actualDeleted = 0;
+    for (let i = 0; i < totalPages; i++) {
+      if (delSet.has(i + 1)) {
+        actualDeleted++;
+      } else {
+        keepIndices.push(i);
+      }
+    }
+
+    if (actualDeleted === 0) {
+      return res.status(400).json({ error: '所选页码超出该 PDF 总页数范围' });
+    }
+    if (keepIndices.length === 0) {
+      return res.status(400).json({ error: '不能删除全部页面，请至少保留 1 页' });
+    }
+
+    const outPdf = await PDFDocument.create();
+    const copied = await outPdf.copyPages(srcDoc, keepIndices);
+    copied.forEach(p => outPdf.addPage(p));
+    const outBuf = Buffer.from(await outPdf.save({ useObjectStreams: false }));
+
+    const newFileName = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(GENERATED_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, outBuf);
+
+    const nextCover = typeof b.cover_data === 'string' && b.cover_data.length > 0 && b.cover_data.length < 2 * 1024 * 1024
+      ? b.cover_data
+      : existing.cover_data;
+
+    // 若 source_items 与原页数一一对应，则同步删去对应项，便于后续载入工作台再编辑
+    const oldSourceItems = safeParse(existing.source_items, []);
+    let nextSourceItemsStr = existing.source_items;
+    let nextSourceSummary = existing.source_summary;
+    if (Array.isArray(oldSourceItems) && oldSourceItems.length === totalPages) {
+      const keptItems = keepIndices.map(idx => oldSourceItems[idx]).filter(Boolean);
+      nextSourceItemsStr = JSON.stringify(keptItems);
+      nextSourceSummary = summarizeSourceItems(keptItems);
+    }
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（删页精简版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_generated (title, subject, grade, page_count, file_size, file_path, cover_data, source_summary, source_items, export_opts, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        keepIndices.length,
+        outBuf.length,
+        newFileName,
+        nextCover,
+        nextSourceSummary,
+        nextSourceItemsStr,
+        existing.export_opts,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        item: {
+          ...created,
+          source_items: safeParse(created.source_items, []),
+          export_opts: safeParse(created.export_opts, {})
+        },
+        mode: 'copy',
+        deletedCount: actualDeleted,
+        keptCount: keepIndices.length
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_generated
+      SET file_path = ?, page_count = ?, file_size = ?, cover_data = ?, source_summary = ?, source_items = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, keepIndices.length, outBuf.length, nextCover, nextSourceSummary, nextSourceItemsStr, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      item: {
+        ...updated,
+        source_items: safeParse(updated.source_items, []),
+        export_opts: safeParse(updated.export_opts, {})
+      },
+      mode: 'overwrite',
+      deletedCount: actualDeleted,
+      keptCount: keepIndices.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '删除页面失败' });
+  }
+});
+
+// ==================== 2.5 PDF 清晰度增强：离线 OCR 识别 + 矢量文字重绘 ====================
+router.get('/ocr/fonts', (req, res) => {
+  try {
+    const fonts = getAvailableFonts().map(f => ({ id: f.id, label: f.label }));
+    res.json({ fonts });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '获取字体列表失败' });
+  }
+});
+
+router.post('/ocr', async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!b.imageDataUrl) {
+      return res.status(400).json({ error: '缺少待识别的页面图像数据' });
+    }
+    const result = await recognizeImageDataUrl(b.imageDataUrl, {
+      region: b.region || null,
+      lang: b.lang || 'zh-Hans-CN',
+      splitGapRatio: b.splitGapRatio
+    });
+    if (b.useVisionLlm && Array.isArray(result.blocks) && result.blocks.length > 0) {
+      const refined = await visionRefineOcrBlocks(b.imageDataUrl, result.blocks, b.visionConfig || null);
+      return res.json({
+        ...result,
+        engine: `vision-llm (${refined.model})`,
+        blocks: refined.blocks,
+        correctedCount: refined.correctedCount,
+        removedCount: refined.removedCount
+      });
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message || '文字识别失败' });
+  }
+});
+
+// ==================== 2.6 大模型视觉识图配置、图片转文字与纯矢量 PDF 重排 ====================
+router.get('/vision/config', (req, res) => {
+  res.json({ config: getPublicVisionConfig() });
+});
+
+router.put('/vision/config', (req, res) => {
+  try {
+    saveVisionConfig(req.body || {});
+    res.json({ config: getPublicVisionConfig() });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '保存大模型配置失败' });
+  }
+});
+
+router.post('/vision/test', async (req, res) => {
+  try {
+    const result = await testVisionConnection(req.body || null);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message || '大模型连接测试失败' });
+  }
+});
+
+router.post('/vision/transcribe', async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!b.imageDataUrl) {
+      return res.status(400).json({ error: '缺少待识别的页面图像数据' });
+    }
+    const result = await visionTranscribePageToMarkdown(b.imageDataUrl, b.visionConfig || null);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message || '大模型识图转文字失败' });
+  }
+});
+
+// 新书库 PDF：大模型转文字/表格 -> 纯矢量高清 PDF 重排保存
+router.post('/generated/:id/rebuild-vector', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: 'PDF 记录不存在' });
+    }
+    const oldAbsPath = path.join(GENERATED_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const applied = await renderMarkdownPagesToVectorPdf(srcBytes, b.markdownByPage || {}, {
+      fontId: b.fontId || '',
+      baseFontSize: b.baseFontSize || 10.8,
+      assetsByPage: b.assetsByPage || {}
+    });
+
+    if (applied.editedPages === 0) {
+      return res.status(400).json({ error: '没有任何可重排的页面文字内容' });
+    }
+
+    const newFileName = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(GENERATED_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, applied.pdfBytes);
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（大模型纯矢量重排版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_generated (title, subject, grade, page_count, file_size, file_path, cover_data, source_summary, source_items, export_opts, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        applied.totalPages,
+        applied.pdfBytes.length,
+        newFileName,
+        existing.cover_data,
+        existing.source_summary,
+        existing.source_items,
+        existing.export_opts,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        item: {
+          ...created,
+          source_items: safeParse(created.source_items, []),
+          export_opts: safeParse(created.export_opts, {})
+        },
+        mode: 'copy',
+        editedPages: applied.editedPages,
+        totalPages: applied.totalPages
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_generated
+      SET file_path = ?, page_count = ?, file_size = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, applied.totalPages, applied.pdfBytes.length, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      item: {
+        ...updated,
+        source_items: safeParse(updated.source_items, []),
+        export_opts: safeParse(updated.export_opts, {})
+      },
+      mode: 'overwrite',
+      editedPages: applied.editedPages,
+      totalPages: applied.totalPages
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '纯矢量 PDF 重排保存失败' });
+  }
+});
+
+// 原课本 PDF：大模型转文字/表格 -> 纯矢量高清 PDF 重排保存
+router.post('/books/:id/rebuild-vector', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: '电子课本不存在' });
+    }
+    const oldAbsPath = path.join(BOOKS_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的电子课本 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const applied = await renderMarkdownPagesToVectorPdf(srcBytes, b.markdownByPage || {}, {
+      fontId: b.fontId || '',
+      baseFontSize: b.baseFontSize || 10.8,
+      assetsByPage: b.assetsByPage || {}
+    });
+
+    if (applied.editedPages === 0) {
+      return res.status(400).json({ error: '没有任何可重排的页面文字内容' });
+    }
+
+    const newFileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(BOOKS_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, applied.pdfBytes);
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（大模型纯矢量重排版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_books (title, subject, grade, publisher, year, page_count, file_size, source_name, file_path, cover_data, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        existing.publisher,
+        existing.year,
+        applied.totalPages,
+        applied.pdfBytes.length,
+        existing.source_name,
+        newFileName,
+        existing.cover_data,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        book: created,
+        mode: 'copy',
+        editedPages: applied.editedPages,
+        totalPages: applied.totalPages
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_books
+      SET file_path = ?, page_count = ?, file_size = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, applied.totalPages, applied.pdfBytes.length, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      book: updated,
+      mode: 'overwrite',
+      editedPages: applied.editedPages,
+      totalPages: applied.totalPages
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '纯矢量 PDF 重排保存失败' });
+  }
+});
+
+// 新书库 PDF 写入高清矢量文字（OCR 重绘后写回原 PDF 或另存副本）
+router.post('/generated/:id/enhance-text', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: 'PDF 记录不存在' });
+    }
+    const oldAbsPath = path.join(GENERATED_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const applied = await applyVectorTextToPdf(srcBytes, {
+      pages: b.pages || {},
+      fontId: b.fontId || '',
+      globalFontScale: b.globalFontScale || 1.0,
+      bgImagesByPage: b.bgImagesByPage || {}
+    });
+
+    if (applied.editedPages === 0) {
+      return res.status(400).json({ error: '没有任何矢量文字或清晰度增强内容可保存' });
+    }
+
+    const newFileName = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(GENERATED_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, applied.pdfBytes);
+
+    const nextCover = typeof b.cover_data === 'string' && b.cover_data.length > 0 && b.cover_data.length < 2 * 1024 * 1024
+      ? b.cover_data
+      : existing.cover_data;
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（矢量高清版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_generated (title, subject, grade, page_count, file_size, file_path, cover_data, source_summary, source_items, export_opts, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        applied.totalPages,
+        applied.pdfBytes.length,
+        newFileName,
+        nextCover,
+        existing.source_summary,
+        existing.source_items,
+        existing.export_opts,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        item: {
+          ...created,
+          source_items: safeParse(created.source_items, []),
+          export_opts: safeParse(created.export_opts, {})
+        },
+        mode: 'copy',
+        editedPages: applied.editedPages,
+        totalBlocksApplied: applied.totalBlocksApplied
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_generated
+      SET file_path = ?, file_size = ?, cover_data = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, applied.pdfBytes.length, nextCover, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      item: {
+        ...updated,
+        source_items: safeParse(updated.source_items, []),
+        export_opts: safeParse(updated.export_opts, {})
+      },
+      mode: 'overwrite',
+      editedPages: applied.editedPages,
+      totalBlocksApplied: applied.totalBlocksApplied
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '写入矢量文字失败' });
+  }
+});
+
+// 原课本 PDF 写入高清矢量文字（支持覆盖原课本或另存副本）
+router.post('/books/:id/enhance-text', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: '电子课本不存在' });
+    }
+    const oldAbsPath = path.join(BOOKS_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的电子课本 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const applied = await applyVectorTextToPdf(srcBytes, {
+      pages: b.pages || {},
+      fontId: b.fontId || '',
+      globalFontScale: b.globalFontScale || 1.0,
+      bgImagesByPage: b.bgImagesByPage || {}
+    });
+
+    if (applied.editedPages === 0) {
+      return res.status(400).json({ error: '没有任何矢量文字或清晰度增强内容可保存' });
+    }
+
+    const newFileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(BOOKS_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, applied.pdfBytes);
+
+    const nextCover = typeof b.cover_data === 'string' && b.cover_data.length > 0 && b.cover_data.length < 2 * 1024 * 1024
+      ? b.cover_data
+      : existing.cover_data;
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（矢量高清版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_books (title, subject, grade, publisher, year, page_count, file_size, source_name, file_path, cover_data, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        existing.publisher,
+        existing.year,
+        applied.totalPages,
+        applied.pdfBytes.length,
+        existing.source_name,
+        newFileName,
+        nextCover,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        book: created,
+        mode: 'copy',
+        editedPages: applied.editedPages,
+        totalBlocksApplied: applied.totalBlocksApplied
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_books
+      SET file_path = ?, file_size = ?, cover_data = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, applied.pdfBytes.length, nextCover, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      book: updated,
+      mode: 'overwrite',
+      editedPages: applied.editedPages,
+      totalBlocksApplied: applied.totalBlocksApplied
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '写入矢量文字失败' });
+  }
+});
+
+// 新书库 PDF 直接高清增强（去底灰/锐化/文字笔画加黑，零错字，不留旧模糊图）
+router.post('/generated/:id/enhance-clarity', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: 'PDF 记录不存在' });
+    }
+    const oldAbsPath = path.join(GENERATED_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const applied = await replacePagesWithEnhancedImages(srcBytes, b.imagesByPage || {});
+
+    if (applied.editedPages === 0) {
+      return res.status(400).json({ error: '没有收到任何增强后的页面数据' });
+    }
+
+    const newFileName = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(GENERATED_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, applied.pdfBytes);
+
+    const nextCover = typeof b.cover_data === 'string' && b.cover_data.length > 0 && b.cover_data.length < 2 * 1024 * 1024
+      ? b.cover_data
+      : existing.cover_data;
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（高清增强版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_generated (title, subject, grade, page_count, file_size, file_path, cover_data, source_summary, source_items, export_opts, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        applied.totalPages,
+        applied.pdfBytes.length,
+        newFileName,
+        nextCover,
+        existing.source_summary,
+        existing.source_items,
+        existing.export_opts,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        item: {
+          ...created,
+          source_items: safeParse(created.source_items, []),
+          export_opts: safeParse(created.export_opts, {})
+        },
+        mode: 'copy',
+        editedPages: applied.editedPages
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_generated
+      SET file_path = ?, file_size = ?, cover_data = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, applied.pdfBytes.length, nextCover, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      item: {
+        ...updated,
+        source_items: safeParse(updated.source_items, []),
+        export_opts: safeParse(updated.export_opts, {})
+      },
+      mode: 'overwrite',
+      editedPages: applied.editedPages
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '保存高清增强 PDF 失败' });
+  }
+});
+
+// 原课本 PDF 直接高清增强
+router.post('/books/:id/enhance-clarity', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: '电子课本不存在' });
+    }
+    const oldAbsPath = path.join(BOOKS_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的电子课本 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    const applied = await replacePagesWithEnhancedImages(srcBytes, b.imagesByPage || {});
+
+    if (applied.editedPages === 0) {
+      return res.status(400).json({ error: '没有收到任何增强后的页面数据' });
+    }
+
+    const newFileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(BOOKS_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, applied.pdfBytes);
+
+    const nextCover = typeof b.cover_data === 'string' && b.cover_data.length > 0 && b.cover_data.length < 2 * 1024 * 1024
+      ? b.cover_data
+      : existing.cover_data;
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（高清增强版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_books (title, subject, grade, publisher, year, page_count, file_size, source_name, file_path, cover_data, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        existing.publisher,
+        existing.year,
+        applied.totalPages,
+        applied.pdfBytes.length,
+        existing.source_name,
+        newFileName,
+        nextCover,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(info.lastInsertRowid);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        book: created,
+        mode: 'copy',
+        editedPages: applied.editedPages
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_books
+      SET file_path = ?, file_size = ?, cover_data = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, applied.pdfBytes.length, nextCover, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      book: updated,
+      mode: 'overwrite',
+      editedPages: applied.editedPages
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '保存高清增强 PDF 失败' });
   }
 });
 
