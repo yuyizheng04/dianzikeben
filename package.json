@@ -6,8 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch-path=server.js --watch-path=routes --watch-path=db server.js",
-    "library:export": "node db/library-sync.js export",
-    "library:import": "node db/library-sync.js import"
+    "baidu:push": "node db/baidu-sync.js push",
+    "baidu:pull": "node db/baidu-sync.js pull",
+    "baidu:detect": "node db/baidu-sync.js detect"
   },
   "engines": {
     "node": ">=20.0.0"

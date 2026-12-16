@@ -1,10 +1,10 @@
 const express = require('express');
 const path = require('path');
 require('./db/database');
-const { syncLibraryOnStartup } = require('./db/library-sync');
+const { runStartupAutoPull } = require('./db/baidu-sync');
 const ebooksRouter = require('./routes/ebooks');
 
-syncLibraryOnStartup();
+runStartupAutoPull();
 
 const app = express();
 const PORT = process.env.PORT || 3001;

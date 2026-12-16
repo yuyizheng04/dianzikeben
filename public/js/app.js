@@ -28,7 +28,7 @@
 
   async function handleRoute(pathname) {
     const parts = String(pathname || '').split('/').filter(Boolean);
-    const validSubTabs = new Set(['import', 'extract', 'library', 'export']);
+    const validSubTabs = new Set(['import', 'extract', 'library', 'export', 'sync']);
     let subTab = 'import';
 
     if (parts[0] === 'books' && parts[1] && validSubTabs.has(parts[1])) {

@@ -147,7 +147,8 @@
       scissors: `<circle cx="4.5" cy="4.5" r="2" stroke="${color}" stroke-width="1.5" fill="none"/><circle cx="4.5" cy="11.5" r="2" stroke="${color}" stroke-width="1.5" fill="none"/><path d="M6.2 5.7L13.5 12M6.2 10.3L13.5 4" stroke="${color}" stroke-width="1.5" stroke-linecap="round"/>`,
       book: `<path d="M3 3.2A1.7 1.7 0 0 1 4.7 1.5H13v12H4.7A1.7 1.7 0 0 0 3 15V3.2Z" stroke="${color}" stroke-width="1.5" fill="none" stroke-linejoin="round"/><path d="M3 13.2A1.7 1.7 0 0 1 4.7 11.5H13" stroke="${color}" stroke-width="1.5" fill="none"/>`,
       export: `<path d="M8 3v7M5.5 7.5L8 10l2.5-2.5M3 12.5h10" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
-      eye: `<path d="M1.8 8s2.4-4.2 6.2-4.2S14.2 8 14.2 8s-2.4 4.2-6.2 4.2S1.8 8 1.8 8Z" stroke="${color}" stroke-width="1.5" fill="none"/><circle cx="8" cy="8" r="1.8" stroke="${color}" stroke-width="1.5" fill="none"/>`
+      eye: `<path d="M1.8 8s2.4-4.2 6.2-4.2S14.2 8 14.2 8s-2.4 4.2-6.2 4.2S1.8 8 1.8 8Z" stroke="${color}" stroke-width="1.5" fill="none"/><circle cx="8" cy="8" r="1.8" stroke="${color}" stroke-width="1.5" fill="none"/>`,
+      cloud: `<path d="M4.5 12.5h7.2a2.6 2.6 0 0 0 .4-5.16A3.8 3.8 0 0 0 4.7 6.3a2.8 2.8 0 0 0-.2 6.2Z" stroke="${color}" stroke-width="1.5" fill="none" stroke-linejoin="round"/>`
     };
     return `<svg width="15" height="15" viewBox="0 0 16 16" style="vertical-align:-2px;flex-shrink:0;">${paths[name] || ''}</svg>`;
   }

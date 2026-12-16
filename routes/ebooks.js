@@ -5,7 +5,18 @@ const multer = require('multer');
 const JSZip = require('jszip');
 const { PDFDocument, StandardFonts, rgb, degrees, LineCapStyle } = require('pdf-lib');
 const { db, BOOKS_DIR, GENERATED_DIR } = require('../db/database');
-const { safeExportLibrarySnapshot } = require('../db/library-sync');
+const {
+  getSyncConfig,
+  saveSyncConfig,
+  getPublicSyncConfig,
+  detectLocalBaiduDirs,
+  buildOAuthAuthorizeUrl,
+  exchangeOAuthCode,
+  openApiGetUserInfo,
+  pushToBaidu,
+  pullFromBaidu,
+  triggerAutoPushIfEnabled
+} = require('../db/baidu-sync');
 
 const router = express.Router();
 
@@ -685,7 +696,7 @@ router.post('/generated', async (req, res) => {
     );
 
     const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
-    safeExportLibrarySnapshot();
+    triggerAutoPushIfEnabled();
     res.status(201).json({
       item: {
         ...created,
@@ -798,7 +809,7 @@ router.patch('/generated/:id', (req, res) => {
   `).run(title, subject, grade, notes, id);
 
   const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
-  safeExportLibrarySnapshot();
+  triggerAutoPushIfEnabled();
   res.json({
     item: {
       ...updated,
@@ -819,7 +830,7 @@ router.delete('/generated/:id', (req, res) => {
     }
   }
   db.prepare('DELETE FROM eb_generated WHERE id = ?').run(id);
-  safeExportLibrarySnapshot();
+  triggerAutoPushIfEnabled();
   res.json({ deleted: true });
 });
 
@@ -949,7 +960,7 @@ router.post('/generated/:id/erase', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
-      safeExportLibrarySnapshot();
+      triggerAutoPushIfEnabled();
       return res.status(201).json({
         item: {
           ...created,
@@ -973,7 +984,7 @@ router.post('/generated/:id/erase', async (req, res) => {
     } catch (_) {}
 
     const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
-    safeExportLibrarySnapshot();
+    triggerAutoPushIfEnabled();
     return res.json({
       item: {
         ...updated,
@@ -1095,6 +1106,113 @@ router.get('/stats', (req, res) => {
     totalGeneratedPages,
     presetsCount
   });
+});
+
+// ==================== 6. 百度网盘跨电脑同步 ====================
+router.get('/sync/config', (req, res) => {
+  res.json({
+    config: getPublicSyncConfig(),
+    detectedDirs: detectLocalBaiduDirs()
+  });
+});
+
+router.put('/sync/config', (req, res) => {
+  const b = req.body || {};
+  const patch = {};
+  if (b.mode === 'local' || b.mode === 'openapi') patch.mode = b.mode;
+  if (typeof b.localDir === 'string') patch.localDir = b.localDir.trim();
+  if (typeof b.includeGenerated === 'boolean') patch.includeGenerated = b.includeGenerated;
+  if (typeof b.includeBooks === 'boolean') patch.includeBooks = b.includeBooks;
+  if (typeof b.autoPushOnChange === 'boolean') patch.autoPushOnChange = b.autoPushOnChange;
+  if (typeof b.autoPullOnStartup === 'boolean') patch.autoPullOnStartup = b.autoPullOnStartup;
+  if (typeof b.appKey === 'string') patch.appKey = b.appKey.trim();
+  if (typeof b.secretKey === 'string' && b.secretKey.trim() && !/^\*+$/.test(b.secretKey.trim())) {
+    patch.secretKey = b.secretKey.trim();
+  }
+  if (typeof b.accessToken === 'string' && b.accessToken.trim() && !b.accessToken.includes('...')) {
+    patch.accessToken = b.accessToken.trim();
+  }
+  if (typeof b.remoteDir === 'string' && b.remoteDir.trim()) {
+    patch.remoteDir = b.remoteDir.trim();
+  }
+  saveSyncConfig(patch);
+  res.json({ config: getPublicSyncConfig() });
+});
+
+router.post('/sync/oauth-url', (req, res) => {
+  try {
+    const appKey = (req.body && req.body.appKey) || getSyncConfig().appKey;
+    const url = buildOAuthAuthorizeUrl(appKey);
+    res.json({ url });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/sync/oauth-exchange', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const cur = getSyncConfig();
+    const appKey = (b.appKey || cur.appKey || '').trim();
+    const secretKey = (b.secretKey && !/^\*+$/.test(b.secretKey.trim()) ? b.secretKey : cur.secretKey || '').trim();
+    const code = (b.code || '').trim();
+    if (!appKey || !secretKey || !code) {
+      return res.status(400).json({ error: '请填写完整的 AppKey、SecretKey 与授权码 code' });
+    }
+    const result = await exchangeOAuthCode(appKey, secretKey, code);
+    res.json({ ok: true, ...result, config: getPublicSyncConfig() });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '授权码换取失败' });
+  }
+});
+
+router.post('/sync/test', async (req, res) => {
+  try {
+    const cfg = getSyncConfig();
+    if (cfg.mode === 'openapi') {
+      if (!cfg.accessToken) return res.status(400).json({ error: '请先填写或授权获取 Access Token' });
+      const info = await openApiGetUserInfo(cfg.accessToken);
+      return res.json({
+        ok: true,
+        mode: 'openapi',
+        message: `已连接百度网盘账号：${info.baidu_name || info.netdisk_name || '已授权用户'}`
+      });
+    }
+    if (!cfg.localDir) {
+      return res.status(400).json({ error: '请先填写本机百度网盘同步空间目录路径' });
+    }
+    const abs = path.resolve(cfg.localDir);
+    fs.mkdirSync(abs, { recursive: true });
+    const hasSnap = fs.existsSync(path.join(abs, 'snapshot.json'));
+    return res.json({
+      ok: true,
+      mode: 'local',
+      hasSnapshot: hasSnap,
+      message: hasSnap
+        ? `目录可用，且已检测到云端数据快照 snapshot.json，可直接点击「从网盘拉取」`
+        : `目录可用（${abs}），尚未推送过快照，可点击「推送到网盘」初始化同步`
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '连接测试失败' });
+  }
+});
+
+router.post('/sync/push', async (req, res) => {
+  try {
+    const result = await pushToBaidu();
+    res.json({ ok: true, result });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '推送到百度网盘失败' });
+  }
+});
+
+router.post('/sync/pull', async (req, res) => {
+  try {
+    const result = await pullFromBaidu();
+    res.json({ ok: true, result });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '从百度网盘拉取失败' });
+  }
 });
 
 module.exports = router;

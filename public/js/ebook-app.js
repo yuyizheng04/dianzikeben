@@ -187,7 +187,11 @@
     libFilters: { q: '', subject: '全部', book_id: '全部' },
     libPage: 1,
     libPageSize: 6,
-    libCheckedIds: []
+    libCheckedIds: [],
+    // 百度网盘同步状态
+    syncConfig: null,
+    syncDetectedDirs: [],
+    syncLastLog: ''
   };
 
   let hostContainer = null;
@@ -283,17 +287,20 @@
   }
 
   async function refreshCoreData() {
-    const [bRes, gRes, pRes, qRes, sRes] = await Promise.all([
+    const [bRes, gRes, pRes, qRes, sRes, syncRes] = await Promise.all([
       api('/api/ebooks/books'),
       api('/api/ebooks/generated'),
       api('/api/ebooks/presets'),
       api('/api/ebooks/queue'),
-      api('/api/ebooks/stats')
+      api('/api/ebooks/stats'),
+      api('/api/ebooks/sync/config').catch(() => ({ config: null, detectedDirs: [] }))
     ]);
     eb.books = bRes.books || [];
     eb.generated = gRes.items || [];
     eb.presets = pRes.presets || [];
     eb.stats = sRes || null;
+    eb.syncConfig = syncRes.config || null;
+    eb.syncDetectedDirs = syncRes.detectedDirs || [];
     if (Array.isArray(qRes.items)) eb.queue = qRes.items;
     if (qRes.exportOpts && typeof qRes.exportOpts === 'object') {
       eb.exportOpts = { ...DEFAULT_EXPORT_OPTS, ...eb.exportOpts, ...qRes.exportOpts };
@@ -316,7 +323,8 @@
       { id: 'import', label: '课本导入', icon: 'upload', badge: eb.books.length },
       { id: 'extract', label: '页面截取', icon: 'scissors', badge: eb.queue.length || '' },
       { id: 'library', label: '新书库', icon: 'book', badge: eb.generated.length },
-      { id: 'export', label: '合成导出', icon: 'export', badge: eb.queue.length }
+      { id: 'export', label: '合成导出', icon: 'export', badge: eb.queue.length },
+      { id: 'sync', label: '网盘同步', icon: 'cloud', badge: '' }
     ];
 
     hostContainer.innerHTML = `
@@ -355,6 +363,7 @@
     else if (eb.tab === 'extract') renderExtractView(content);
     else if (eb.tab === 'library') renderLibraryView(content);
     else if (eb.tab === 'export') renderExportView(content);
+    else if (eb.tab === 'sync') renderSyncView(content);
   }
 
   // ==================== 1. 课本导入视图 ====================
@@ -2102,6 +2111,295 @@
         saveQueueToDb(true);
         renderShell();
       });
+    });
+  }
+
+  // ==================== 5. 百度网盘跨电脑同步视图 ====================
+  function renderSyncView(elRoot) {
+    const cfg = eb.syncConfig || {
+      mode: 'local',
+      localDir: '',
+      includeGenerated: true,
+      includeBooks: true,
+      autoPushOnChange: false,
+      autoPullOnStartup: false,
+      appKey: '',
+      secretKey: '',
+      accessToken: '',
+      remoteDir: '/apps/dianzikeben'
+    };
+
+    elRoot.innerHTML = `
+      <div class="eb-import-grid" style="grid-template-columns:minmax(0,1.15fr) minmax(0,0.85fr);">
+        <div class="eb-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+            <div>
+              <h3 style="font-size:16px;font-weight:800;">☁️ 百度网盘跨电脑同步设置</h3>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+                GitHub 仅保存轻量代码；电子课本与新书库 PDF 通过百度网盘在多台电脑间增量同步（配置仅保存在本机 SQLite，不上传 GitHub）
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap;">
+            <label style="flex:1;min-width:210px;padding:11px 14px;border-radius:12px;border:1.5px solid ${cfg.mode === 'local' ? 'var(--eb-primary)' : 'var(--border-subtle)'};background:${cfg.mode === 'local' ? 'var(--eb-soft)' : 'var(--bg-surface-soft)'};cursor:pointer;">
+              <div style="display:flex;align-items:center;gap:7px;font-weight:800;font-size:13.5px;">
+                <input type="radio" name="sync-mode" value="local" ${cfg.mode === 'local' ? 'checked' : ''} />
+                方式 1：百度网盘同步空间（推荐）
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+                对接百度网盘客户端的本地同步目录，无需申请 API、支持 700MB+ 原书全自动增量同步
+              </div>
+            </label>
+            <label style="flex:1;min-width:210px;padding:11px 14px;border-radius:12px;border:1.5px solid ${cfg.mode === 'openapi' ? 'var(--eb-primary)' : 'var(--border-subtle)'};background:${cfg.mode === 'openapi' ? 'var(--eb-soft)' : 'var(--bg-surface-soft)'};cursor:pointer;">
+              <div style="display:flex;align-items:center;gap:7px;font-weight:800;font-size:13.5px;">
+                <input type="radio" name="sync-mode" value="openapi" ${cfg.mode === 'openapi' ? 'checked' : ''} />
+                方式 2：百度开放平台 Open API
+              </div>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+                无需安装百度网盘客户端，直接通过官方 4MB 分片接口上传/下载云端文件
+              </div>
+            </label>
+          </div>
+
+          <div id="sync-local-panel" style="display:${cfg.mode === 'local' ? 'block' : 'none'};margin-bottom:14px;">
+            <div class="eb-field" style="margin-bottom:10px;">
+              <label>本机百度网盘同步文件夹路径 *</label>
+              <input id="sy-local-dir" type="text" value="${esc(cfg.localDir || '')}" placeholder="例如：D:\\BaiduSyncdisk\\电子课本同步" />
+            </div>
+            ${eb.syncDetectedDirs.length > 0 ? `
+              <div style="margin-bottom:10px;font-size:12px;color:var(--text-secondary);">
+                自动探测到本机同步目录（点击一键填入）：
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;">
+                  ${eb.syncDetectedDirs.map(d => `<button type="button" class="btn sy-pick-dir" data-dir="${esc(d)}" style="padding:4px 9px;font-size:11.5px;">📁 ${esc(d)}</button>`).join('')}
+                </div>
+              </div>
+            ` : `
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
+                提示：在百度网盘电脑客户端开启「同步空间」后，将其本地文件夹路径填入上方（例如 <code>D:\\BaiduSyncdisk\\电子课本同步</code>），若子目录不存在系统会自动创建。
+              </div>
+            `}
+          </div>
+
+          <div id="sync-openapi-panel" style="display:${cfg.mode === 'openapi' ? 'block' : 'none'};margin-bottom:14px;">
+            <div class="eb-form-grid">
+              <div class="eb-field">
+                <label>AppKey（百度网盘开放平台）</label>
+                <input id="sy-app-key" type="text" value="${esc(cfg.appKey || '')}" placeholder="pan.baidu.com/union 控制台获取" />
+              </div>
+              <div class="eb-field">
+                <label>SecretKey</label>
+                <input id="sy-secret-key" type="password" value="${esc(cfg.secretKey || '')}" placeholder="留空保持不变" />
+              </div>
+              <div class="eb-field full">
+                <label>网盘同步目录（开放平台应用目录）</label>
+                <input id="sy-remote-dir" type="text" value="${esc(cfg.remoteDir || '/apps/dianzikeben')}" placeholder="/apps/你的应用名" />
+              </div>
+              <div class="eb-field full">
+                <label>Access Token（可直接粘贴，或通过下方授权码换取）</label>
+                <input id="sy-token" type="text" value="${esc(cfg.accessToken || '')}" placeholder="${cfg.hasAccessToken ? '已保存 Token（留空保持不变）' : '粘贴你的 Access Token'}" />
+              </div>
+            </div>
+            <div style="background:var(--bg-surface-soft);border:1px solid var(--border-subtle);border-radius:10px;padding:10px 12px;margin-bottom:10px;">
+              <div style="font-size:12px;font-weight:700;margin-bottom:6px;">OAuth2 快速授权换取 Token（支持自动续期）</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="btn" id="sy-open-oauth" style="padding:5px 10px;font-size:12px;">1. 打开百度授权页</button>
+                <input id="sy-oauth-code" type="text" placeholder="2. 粘贴授权页显示的 code" style="flex:1;min-width:160px;padding:6px 9px;border-radius:8px;border:1px solid var(--border-strong);font-size:12px;" />
+                <button type="button" class="btn btn-eb" id="sy-exchange-code" style="padding:5px 11px;font-size:12px;">3. 换取并保存 Token</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:12px;background:var(--bg-surface-soft);border:1px solid var(--border-subtle);margin-bottom:14px;font-size:13px;">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;">
+              <input type="checkbox" id="sy-inc-gen" ${cfg.includeGenerated ? 'checked' : ''} />
+              <strong>同步「新书库」PDF 与已保存合成方案</strong>（推荐开启）
+            </label>
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;">
+              <input type="checkbox" id="sy-inc-books" ${cfg.includeBooks ? 'checked' : ''} />
+              <strong>同时同步「原电子课本」PDF</strong>（大教材仅在首次或修改后增量复制）
+            </label>
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;">
+              <input type="checkbox" id="sy-auto-push" ${cfg.autoPushOnChange ? 'checked' : ''} />
+              本地新增/编辑/擦除新书库后，自动推送到同步空间目录（仅同步空间模式生效）
+            </label>
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;">
+              <input type="checkbox" id="sy-auto-pull" ${cfg.autoPullOnStartup ? 'checked' : ''} />
+              每次启动服务时，自动从同步空间目录拉取另一台电脑的最新数据
+            </label>
+          </div>
+
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button class="btn btn-eb" id="sy-save-cfg">💾 保存同步配置</button>
+            <button class="btn" id="sy-test-cfg">🔍 测试连接 / 检测目录</button>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:16px;">
+          <div class="eb-card">
+            <h3 style="font-size:16px;font-weight:800;margin-bottom:10px;">一键双向同步</h3>
+            <p style="font-size:12.5px;color:var(--text-secondary);margin-bottom:14px;">
+              当前本地共有 <strong>${eb.books.length}</strong> 册原课本、<strong>${eb.generated.length}</strong> 份新书库 PDF、<strong>${eb.presets.length}</strong> 份合成方案。
+            </p>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <button class="btn btn-eb" id="sy-push-now" style="justify-content:center;padding:11px;font-size:14px;">
+                ⬆ 推送本机数据到百度网盘
+              </button>
+              <button class="btn btn-primary-it" id="sy-pull-now" style="justify-content:center;padding:11px;font-size:14px;">
+                ⬇ 从百度网盘拉取数据到本机
+              </button>
+            </div>
+            ${eb.syncLastLog ? `
+              <div style="margin-top:14px;padding:11px 12px;border-radius:10px;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;font-size:12.5px;white-space:pre-wrap;">${esc(eb.syncLastLog)}</div>
+            ` : ''}
+          </div>
+
+          <div class="eb-card">
+            <h3 style="font-size:15px;font-weight:800;margin-bottom:8px;">💻 换一台电脑怎么同步？</h3>
+            <ol style="padding-left:18px;font-size:12.5px;color:var(--text-secondary);line-height:1.85;">
+              <li>在新电脑拉取纯代码并安装依赖：<br/><code>git clone https://github.com/yuyizheng04/dianzikeben.git</code><br/><code>npm install &amp;&amp; npm start</code></li>
+              <li>登录同一百度网盘账号（开启「同步空间」或填入开放平台 Token）。</li>
+              <li>打开本页填入同步目录，点击 <strong>「⬇ 从百度网盘拉取数据到本机」</strong>（或终端运行 <code>npm run baidu:pull</code>），原课本、新书库 PDF、封面与编辑记录将全部恢复！</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const readFormCfg = () => ({
+      mode: document.querySelector('input[name="sync-mode"]:checked')?.value || 'local',
+      localDir: document.getElementById('sy-local-dir').value.trim(),
+      appKey: document.getElementById('sy-app-key').value.trim(),
+      secretKey: document.getElementById('sy-secret-key').value.trim(),
+      remoteDir: document.getElementById('sy-remote-dir').value.trim() || '/apps/dianzikeben',
+      accessToken: document.getElementById('sy-token').value.trim(),
+      includeGenerated: document.getElementById('sy-inc-gen').checked,
+      includeBooks: document.getElementById('sy-inc-books').checked,
+      autoPushOnChange: document.getElementById('sy-auto-push').checked,
+      autoPullOnStartup: document.getElementById('sy-auto-pull').checked
+    });
+
+    document.querySelectorAll('input[name="sync-mode"]').forEach(r => {
+      r.addEventListener('change', () => {
+        if (!eb.syncConfig) eb.syncConfig = { ...cfg };
+        eb.syncConfig.mode = r.value;
+        renderShell();
+      });
+    });
+
+    elRoot.querySelectorAll('.sy-pick-dir').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.getElementById('sy-local-dir').value = btn.dataset.dir;
+      });
+    });
+
+    async function saveCfg(silent = false) {
+      const payload = readFormCfg();
+      const res = await api('/api/ebooks/sync/config', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      eb.syncConfig = res.config;
+      if (!silent) toastFn('✓ 百度网盘同步配置已保存到本地数据库');
+      return res.config;
+    }
+
+    document.getElementById('sy-save-cfg').addEventListener('click', async () => {
+      try {
+        await saveCfg(false);
+        renderShell();
+      } catch (err) {
+        toastFn(err.message);
+      }
+    });
+
+    document.getElementById('sy-test-cfg').addEventListener('click', async () => {
+      try {
+        await saveCfg(true);
+        const res = await api('/api/ebooks/sync/test', { method: 'POST' });
+        eb.syncLastLog = `✓ 连接检测通过：${res.message}`;
+        toastFn(res.message);
+        renderShell();
+      } catch (err) {
+        toastFn(err.message);
+      }
+    });
+
+    document.getElementById('sy-open-oauth').addEventListener('click', async () => {
+      try {
+        await saveCfg(true);
+        const { url } = await api('/api/ebooks/sync/oauth-url', {
+          method: 'POST',
+          body: JSON.stringify({ appKey: document.getElementById('sy-app-key').value.trim() })
+        });
+        window.open(url, '_blank');
+        toastFn('已打开百度网盘授权页，完成授权后把页面上的 code 粘贴回来即可');
+      } catch (err) {
+        toastFn(err.message);
+      }
+    });
+
+    document.getElementById('sy-exchange-code').addEventListener('click', async () => {
+      const code = document.getElementById('sy-oauth-code').value.trim();
+      if (!code) { toastFn('请先粘贴授权码 code'); return; }
+      try {
+        const res = await api('/api/ebooks/sync/oauth-exchange', {
+          method: 'POST',
+          body: JSON.stringify({
+            appKey: document.getElementById('sy-app-key').value.trim(),
+            secretKey: document.getElementById('sy-secret-key').value.trim(),
+            code
+          })
+        });
+        eb.syncConfig = res.config;
+        toastFn('✓ 已成功换取并保存百度网盘 Access Token');
+        renderShell();
+      } catch (err) {
+        toastFn(err.message);
+      }
+    });
+
+    const pushBtn = document.getElementById('sy-push-now');
+    pushBtn.addEventListener('click', async () => {
+      pushBtn.disabled = true;
+      pushBtn.innerHTML = `<span class="eb-spinner"></span> 正在增量推送到百度网盘...`;
+      try {
+        await saveCfg(true);
+        const { result: r } = await api('/api/ebooks/sync/push', { method: 'POST' });
+        eb.syncLastLog =
+          `✓ 推送完成（${r.mode === 'openapi' ? `OpenAPI ${r.remoteRoot}` : r.syncRoot}）\n` +
+          `- 新书库 PDF：共 ${r.generatedTotal} 份（本次新增/更新 ${r.copiedGenerated}，已最新跳过 ${r.skippedGenerated}）\n` +
+          `- 原电子课本：共 ${r.booksTotal} 册（本次新增/更新 ${r.copiedBooks}，已最新跳过 ${r.skippedBooks}）\n` +
+          `- 合成方案：共 ${r.presetsTotal} 份`;
+        toastFn('✓ 本机数据已成功推送到百度网盘');
+        renderShell();
+      } catch (err) {
+        toastFn(err.message);
+        pushBtn.disabled = false;
+        pushBtn.textContent = '⬆ 推送本机数据到百度网盘';
+      }
+    });
+
+    const pullBtn = document.getElementById('sy-pull-now');
+    pullBtn.addEventListener('click', async () => {
+      pullBtn.disabled = true;
+      pullBtn.innerHTML = `<span class="eb-spinner"></span> 正在从百度网盘拉取合并...`;
+      try {
+        await saveCfg(true);
+        const { result: r } = await api('/api/ebooks/sync/pull', { method: 'POST' });
+        await refreshCoreData();
+        eb.syncLastLog =
+          `✓ 拉取合并完成（${r.mode === 'openapi' ? `OpenAPI ${r.remoteRoot}` : r.syncRoot}）\n` +
+          `- 新书库 PDF：下载/复制 ${r.copiedGenerated} 个文件（新增 ${r.addedGenerated}，更新 ${r.updatedGenerated}）\n` +
+          `- 原电子课本：下载/复制 ${r.copiedBooks} 个文件（新增 ${r.addedBooks}，更新 ${r.updatedBooks}）\n` +
+          `- 合成方案：新增 ${r.addedPresets} 份`;
+        toastFn('✓ 已从百度网盘拉取并合并到本地数据库');
+        renderShell();
+      } catch (err) {
+        toastFn(err.message);
+        pullBtn.disabled = false;
+        pullBtn.textContent = '⬇ 从百度网盘拉取数据到本机';
+      }
     });
   }
 
