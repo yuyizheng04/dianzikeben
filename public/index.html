@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>郑老师的技术课 · 电子书管理系统</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <link rel="stylesheet" href="/css/ebook.css" />
+</head>
+<body>
+  <!-- 代码绘制的动态 SVG 工程蓝图背景层 -->
+  <div id="bg-svg-layer" class="bg-svg-layer" aria-hidden="true"></div>
+
+  <!-- 顶部导航栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <a href="/" class="brand" id="brand-home">
+        <span id="brand-logo-svg" class="brand-logo"></span>
+        <div class="brand-text">
+          <span class="brand-title">电子书管理系统</span>
+          <span class="brand-sub">PDF E-BOOK STUDIO</span>
+        </div>
+      </a>
+      <nav class="top-nav" id="top-nav">
+        <button class="nav-pill nav-pill-eb active" data-route="books">电子课本工作台</button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- 主视图容器 -->
+  <main id="app-root" class="app-root"></main>
+
+  <!-- 通用弹窗容器（预览 PDF / 编辑元信息 / 批量选页） -->
+  <div id="modal-root" class="modal-backdrop hidden"></div>
+
+  <!-- Toast 通知 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/js/svg-utils.js"></script>
+  <script src="/js/ebook-app.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

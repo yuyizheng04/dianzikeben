@@ -1,0 +1,23 @@
+{
+  "name": "ebook-pdf-manager",
+  "version": "1.0.0",
+  "description": "电子书管理系统（PDF 电子课本导入、整页/框选截取、重排合成新 PDF 与导出）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch-path=server.js --watch-path=routes --watch-path=db server.js",
+    "library:export": "node db/library-sync.js export",
+    "library:import": "node db/library-sync.js import"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "express": "^4.21.2",
+    "jszip": "^3.10.2",
+    "multer": "^2.5.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^5.4.624"
+  }
+}

@@ -1,0 +1,816 @@
+/* ==================== 电子书管理系统工作台样式（沿用题库系统框架） ==================== */
+
+.eb-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.eb-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px 22px;
+  box-shadow: var(--shadow-sm);
+}
+
+.eb-subtabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--bg-surface-soft);
+  padding: 5px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+}
+
+.eb-subtab {
+  border: none;
+  background: transparent;
+  padding: 8px 15px;
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: all 0.18s;
+}
+
+.eb-subtab:hover {
+  color: var(--text-primary);
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.eb-subtab.active {
+  background: linear-gradient(135deg, #c0562e, #ea580c);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(192, 86, 46, 0.25);
+}
+
+.eb-badge-count {
+  background: rgba(255, 255, 255, 0.24);
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+
+.eb-subtab:not(.active) .eb-badge-count {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-secondary);
+}
+
+.eb-header-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.btn-eb {
+  background: linear-gradient(135deg, #c0562e, #ea580c);
+  border-color: #c0562e;
+  color: #fff;
+}
+
+.btn-eb:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: linear-gradient(135deg, #b34b24, #d94e08);
+}
+
+.btn-danger-soft {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
+.btn-danger-soft:hover:not(:disabled) {
+  background: #fee2e2;
+}
+
+.eb-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  box-shadow: var(--shadow-sm);
+}
+
+/* ==================== 1. 课本导入 ==================== */
+.eb-import-grid {
+  display: grid;
+  grid-template-columns: 420px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.eb-dropzone {
+  border: 2px dashed rgba(192, 86, 46, 0.4);
+  border-radius: 16px;
+  background: var(--eb-soft);
+  padding: 28px 20px;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.2s;
+  margin-bottom: 16px;
+}
+
+.eb-dropzone:hover,
+.eb-dropzone.dragging {
+  border-color: var(--eb-primary);
+  background: #ffede4;
+}
+
+.eb-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.eb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.eb-field.full {
+  grid-column: 1 / -1;
+}
+
+.eb-field label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.eb-field input,
+.eb-field select,
+.eb-field textarea {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-subtle);
+  font-family: inherit;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  caret-color: #ea580c;
+  background: #fff;
+  outline: none;
+}
+
+.eb-field input:focus,
+.eb-field select:focus,
+.eb-field textarea:focus {
+  border-color: var(--eb-primary);
+  box-shadow: 0 0 0 3px rgba(192, 86, 46, 0.12);
+}
+
+.eb-book-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  margin-bottom: 12px;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+
+.eb-book-item:hover {
+  border-color: var(--eb-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.eb-book-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.eb-book-cover {
+  width: 58px;
+  height: 78px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: #fff;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+}
+
+.eb-book-cover-placeholder {
+  width: 58px;
+  height: 78px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #fff5f0, #fed7aa);
+  border: 1px solid var(--eb-border);
+  color: var(--eb-primary);
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.eb-book-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  align-items: center;
+}
+
+/* ==================== 2. 页面截取工作台 ==================== */
+.eb-cut-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 350px;
+  gap: 20px;
+  align-items: start;
+}
+
+.eb-cut-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #0f172a;
+  color: #f8fafc;
+  border-radius: 14px 14px 0 0;
+}
+
+.eb-cut-viewport {
+  background: #1e293b;
+  padding: 18px;
+  min-height: 540px;
+  max-height: 74vh;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.eb-cut-bottombar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px 16px;
+  background: #0f172a;
+  color: #f8fafc;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0 0 14px 14px;
+}
+
+.eb-page-jump-input {
+  width: 58px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: center;
+  outline: none;
+}
+
+.eb-page-jump-input:focus {
+  border-color: #38bdf8;
+}
+
+.eb-canvas-stage {
+  position: relative;
+  display: inline-block;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  background: #fff;
+  user-select: none;
+}
+
+.eb-canvas-stage canvas {
+  display: block;
+  max-width: none;
+}
+
+.eb-crop-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg stroke='%23ffffff' stroke-width='4' stroke-linecap='round'%3E%3Cline x1='16' y1='2' x2='16' y2='12'/%3E%3Cline x1='16' y1='20' x2='16' y2='30'/%3E%3Cline x1='2' y1='16' x2='12' y2='16'/%3E%3Cline x1='20' y1='16' x2='30' y2='16'/%3E%3C/g%3E%3Cg stroke='%23ef4444' stroke-width='2.2' stroke-linecap='round'%3E%3Cline x1='16' y1='2' x2='16' y2='12'/%3E%3Cline x1='16' y1='20' x2='16' y2='30'/%3E%3Cline x1='2' y1='16' x2='12' y2='16'/%3E%3Cline x1='20' y1='16' x2='30' y2='16'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%232563eb' stroke='%23ffffff' stroke-width='1'/%3E%3C/svg%3E") 16 16, crosshair;
+  touch-action: none;
+}
+
+.eb-thumb-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+
+.eb-thumb-tile {
+  background: #0f172a;
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 8px;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.16s;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eb-thumb-tile:hover {
+  border-color: #38bdf8;
+  transform: translateY(-2px);
+}
+
+.eb-thumb-tile.in-queue {
+  border-color: #f97316;
+  background: rgba(234, 88, 12, 0.18);
+}
+
+.eb-thumb-tile canvas,
+.eb-thumb-tile img {
+  width: 100%;
+  height: 132px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 6px;
+}
+
+.eb-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+  padding-right: 2px;
+}
+
+.eb-queue-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  font-size: 12px;
+}
+
+.eb-queue-thumb {
+  width: 34px;
+  height: 44px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  object-fit: contain;
+  background: #fff;
+  flex-shrink: 0;
+}
+
+/* ==================== 3. 新书库管理 ==================== */
+.eb-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.eb-filter-bar input,
+.eb-filter-bar select {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-subtle);
+  background: #fff;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.eb-filter-bar input:focus,
+.eb-filter-bar select:focus {
+  border-color: var(--eb-primary);
+}
+
+.eb-lib-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.eb-gen-card {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+
+.eb-gen-card:hover {
+  border-color: var(--eb-border);
+  box-shadow: var(--shadow-md);
+}
+
+.eb-gen-card.selected {
+  border-color: var(--eb-primary);
+  background: linear-gradient(180deg, #fffaf7 0%, #ffffff 100%);
+}
+
+.eb-gen-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.eb-gen-body {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.eb-gen-cover {
+  width: 84px;
+  height: 114px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: #f8fafc;
+  object-fit: contain;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.eb-gen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.eb-badge-select {
+  border: none;
+  cursor: pointer;
+  outline: none;
+  font-family: inherit;
+}
+
+/* 分页栏 */
+.eb-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.eb-pager.bottom {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
+.eb-pager-btns {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eb-pager-btn {
+  padding: 5px 11px !important;
+  font-size: 12.5px !important;
+  border-radius: 8px !important;
+}
+
+.eb-pager-btn.active {
+  background: linear-gradient(135deg, #c0562e, #ea580c) !important;
+  border-color: #c0562e !important;
+  color: #fff !important;
+}
+
+/* ==================== 4. 合成导出 ==================== */
+.eb-export-grid {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.eb-export-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.eb-set-status {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.eb-set-status.is-loaded {
+  background: var(--eb-soft);
+  border-color: var(--eb-border);
+}
+
+.eb-saved-sets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.eb-saved-set-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.eb-saved-set-item.active {
+  border-color: var(--eb-primary);
+  background: var(--eb-soft);
+}
+
+.eb-saved-set-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.eb-export-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  margin-bottom: 9px;
+}
+
+.eb-export-item:hover {
+  border-color: var(--eb-border);
+}
+
+.eb-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: eb-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes eb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==================== 5. 模态弹窗 ==================== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 780px;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: #fff;
+  border-radius: 18px;
+  padding: 24px 26px;
+  box-shadow: var(--shadow-lg);
+}
+
+.modal-card.wide {
+  max-width: 980px;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* ==================== 6. 编辑课本删页弹窗 ==================== */
+.eb-del-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  gap: 12px;
+  background: #1e293b;
+  padding: 16px;
+  border-radius: 12px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.eb-del-tile {
+  position: relative;
+  background: #0f172a;
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 8px;
+  cursor: pointer;
+  color: #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.eb-del-tile:hover {
+  border-color: #38bdf8;
+  transform: translateY(-2px);
+}
+
+.eb-del-tile.marked {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.eb-del-tile-imgbox {
+  position: relative;
+  height: 146px;
+  background: #fff;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eb-del-tile-imgbox img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.eb-del-tile.marked .eb-del-tile-imgbox img {
+  opacity: 0.42;
+  filter: grayscale(0.5);
+}
+
+.eb-del-overlay {
+  display: none;
+  position: absolute;
+  inset: 0;
+  background: rgba(185, 28, 28, 0.26);
+  align-items: center;
+  justify-content: center;
+}
+
+.eb-del-tile.marked .eb-del-overlay {
+  display: flex;
+}
+
+.eb-del-stamp {
+  background: #dc2626;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.eb-del-zoom-btn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 3;
+  border: none;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.eb-del-zoom-btn:hover {
+  background: #2563eb;
+}
+
+/* ==================== 7. PDF 页面擦除编辑工具栏 ==================== */
+.eb-fe-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+
+.eb-fe-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.eb-fe-tool {
+  padding: 5px 11px !important;
+  font-size: 12.5px !important;
+}
+
+.eb-fe-tool.active {
+  background: linear-gradient(135deg, #c0562e, #ea580c) !important;
+  border-color: #c0562e !important;
+  color: #fff !important;
+}
+
+.eb-fe-color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  cursor: pointer;
+  padding: 0;
+  background: transparent;
+}
+
+@media (max-width: 1040px) {
+  .eb-import-grid,
+  .eb-cut-layout,
+  .eb-export-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .eb-lib-grid {
+    grid-template-columns: 1fr;
+  }
+}
