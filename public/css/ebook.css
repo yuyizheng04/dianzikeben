@@ -179,9 +179,8 @@
 
 .eb-book-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
+  flex-direction: column;
+  gap: 11px;
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid var(--border-subtle);
@@ -200,7 +199,16 @@
   align-items: center;
   gap: 14px;
   min-width: 0;
-  flex: 1;
+  width: 100%;
+}
+
+.eb-book-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
 }
 
 .eb-book-cover {
@@ -234,10 +242,14 @@
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
-  margin-top: 6px;
+  margin-top: 7px;
   font-size: 12px;
   color: var(--text-muted);
   align-items: center;
+}
+
+.eb-book-meta > * {
+  white-space: nowrap;
 }
 
 /* ==================== 2. 页面截取工作台 ==================== */
@@ -817,8 +829,8 @@
   background: #1e293b;
   border-radius: 12px;
   padding: 14px;
-  min-height: 460px;
-  max-height: 62vh;
+  height: 62vh;
+  min-height: 360px;
   overflow: auto;
   display: flex;
   justify-content: center;
@@ -832,7 +844,8 @@
   border-radius: 12px;
   display: flex;
   flex-direction: column;
-  max-height: 62vh;
+  height: 62vh;
+  min-height: 360px;
   overflow: hidden;
 }
 
@@ -844,12 +857,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .eb-ocr-list {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
-  padding: 8px;
+  padding: 8px 8px 24px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1028,10 +1043,11 @@
 
 .eb-vision-editor {
   width: 100%;
-  flex: 1;
-  min-height: 360px;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
   border: none;
-  padding: 12px;
+  padding: 12px 12px 32px;
   font-size: 13px;
   line-height: 1.65;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei", monospace;
@@ -1062,9 +1078,10 @@
 }
 
 .eb-vision-md-preview {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
-  padding: 14px 18px;
+  padding: 14px 18px 32px;
   background: #fff;
   color: #111;
   font-size: 13.5px;
@@ -1090,6 +1107,14 @@
   margin: 10px 0 5px;
 }
 
+.eb-vision-md-preview h4,
+.eb-vision-md-preview h5,
+.eb-vision-md-preview h6 {
+  font-size: 13.5px;
+  font-weight: 700;
+  margin: 8px 0 4px;
+}
+
 .eb-vision-md-preview table {
   width: 100%;
   border-collapse: collapse;
@@ -1111,11 +1136,82 @@
 
 .eb-vision-md-preview pre {
   background: #f8fafc;
-  border: 1px solid #cbd5e1;
+  border: 1.5px solid #475569;
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 10px 14px;
+  margin: 8px 0 10px;
   overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  tab-size: 4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei", monospace;
+}
+
+.eb-md-textbox {
+  border: 1.4px solid #334155;
+  background: #fff;
+  padding: 8px 12px;
+  margin: 8px 0 10px;
+  border-radius: 2px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.eb-inline-blank {
+  display: inline-block;
+  width: 6.4em;
+  height: 1.12em;
+  border: 1.3px solid #1e293b;
+  background: #fff;
+  vertical-align: -0.18em;
+  margin: 0 3px;
+  border-radius: 1px;
+}
+
+.eb-inline-line {
+  display: inline-block;
+  width: 4.6em;
+  height: 0.9em;
+  border-bottom: 1.4px solid #1e293b;
+  vertical-align: -0.1em;
+  margin: 0 2px;
+}
+
+.eb-inline-line-num {
+  width: 5.2em;
+  height: auto;
+  min-height: 1.15em;
+  line-height: 1.05;
+  text-align: center;
+  font-size: 1.42em;
+  font-weight: 700;
+  font-family: "Microsoft YaHei", "PingFang SC", "SimHei", sans-serif;
+  vertical-align: baseline;
+  padding-bottom: 1px;
+  color: #0f172a;
+}
+
+.eb-choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 2.2em;
+  margin: 4px 0;
+}
+
+.eb-vision-md-preview table.eb-code-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.eb-td-code {
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei", monospace;
   font-size: 12px;
+  line-height: 1.58;
 }
 
 .eb-vis-assets-bar {
@@ -1147,6 +1243,58 @@
   border-radius: 4px;
   background: #f8fafc;
   border: 1px solid var(--border-subtle);
+}
+
+.eb-md-block {
+  position: relative;
+  border-radius: 6px;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.eb-md-block.drop-before {
+  box-shadow: inset 0 3px 0 0 #ea580c;
+  padding-top: 4px;
+}
+
+.eb-md-block.drop-after {
+  box-shadow: inset 0 -3px 0 0 #ea580c;
+  padding-bottom: 4px;
+}
+
+.eb-md-block.drop-replace {
+  background: #ffedd5 !important;
+  outline: 2px solid #ea580c;
+}
+
+.eb-md-img-block {
+  text-align: center;
+  margin: 8px 0;
+  padding: 6px 8px 8px;
+  border: 1.5px dashed #fdba74;
+  border-radius: 10px;
+  background: #fffaf5;
+  cursor: grab;
+  user-select: none;
+}
+
+.eb-md-img-block:active {
+  cursor: grabbing;
+}
+
+.eb-md-img-block.is-dragging {
+  opacity: 0.42;
+  border-color: #ea580c;
+}
+
+.eb-md-img-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: #9a3412;
+  font-weight: 700;
 }
 
 @media (max-width: 1040px) {

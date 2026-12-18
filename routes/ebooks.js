@@ -29,7 +29,8 @@ const {
   testVisionConnection,
   visionRefineOcrBlocks,
   visionTranscribePageToMarkdown,
-  renderMarkdownPagesToVectorPdf
+  renderMarkdownPagesToVectorPdf,
+  reflowMarkdownPagesToVectorPdf
 } = require('../db/vision-llm');
 
 const router = express.Router();
@@ -614,6 +615,7 @@ router.post('/books/:id/delete-pages', async (req, res) => {
     } catch (_) {}
 
     const updated = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    shiftVisionDraftAfterDelete('book', id, delSet);
     return res.json({
       book: updated,
       mode: 'overwrite',
@@ -974,6 +976,7 @@ router.post('/generated/:id/erase', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      saveVisionDraftMerge('generated', info.lastInsertRowid, b.markdownByPage || {}, b.assetsByPage || {});
       triggerAutoPushIfEnabled();
       return res.status(201).json({
         item: {
@@ -1100,6 +1103,7 @@ router.post('/generated/:id/delete-pages', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      saveVisionDraftMerge('generated', info.lastInsertRowid, b.markdownByPage || {}, b.assetsByPage || {});
       triggerAutoPushIfEnabled();
       return res.status(201).json({
         item: {
@@ -1124,6 +1128,7 @@ router.post('/generated/:id/delete-pages', async (req, res) => {
     } catch (_) {}
 
     const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    shiftVisionDraftAfterDelete('generated', id, delSet);
     triggerAutoPushIfEnabled();
     return res.json({
       item: {
@@ -1229,6 +1234,13 @@ router.post('/generated/:id/rebuild-vector', async (req, res) => {
     const b = req.body || {};
     const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
     const srcBytes = fs.readFileSync(oldAbsPath);
+    // 首次覆盖前自动保留一份原始底稿备份，方便后续随时切回原稿框选截取流程图/配图
+    if (saveMode === 'overwrite') {
+      const origBackupPath = path.join(GENERATED_DIR, `orig-${id}.pdf`);
+      if (!fs.existsSync(origBackupPath)) {
+        try { fs.copyFileSync(oldAbsPath, origBackupPath); } catch (_) {}
+      }
+    }
     const applied = await renderMarkdownPagesToVectorPdf(srcBytes, b.markdownByPage || {}, {
       fontId: b.fontId || '',
       baseFontSize: b.baseFontSize || 10.8,
@@ -1264,6 +1276,7 @@ router.post('/generated/:id/rebuild-vector', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      saveVisionDraftMerge('generated', info.lastInsertRowid, b.markdownByPage || {}, b.assetsByPage || {});
       triggerAutoPushIfEnabled();
       return res.status(201).json({
         item: {
@@ -1288,6 +1301,7 @@ router.post('/generated/:id/rebuild-vector', async (req, res) => {
     } catch (_) {}
 
     const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    saveVisionDraftMerge('generated', id, b.markdownByPage || {}, b.assetsByPage || {});
     triggerAutoPushIfEnabled();
     return res.json({
       item: {
@@ -1320,6 +1334,13 @@ router.post('/books/:id/rebuild-vector', async (req, res) => {
     const b = req.body || {};
     const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
     const srcBytes = fs.readFileSync(oldAbsPath);
+    // 首次覆盖前自动保留一份原始底稿备份，方便后续随时切回原稿框选截取配图
+    if (saveMode === 'overwrite') {
+      const origBackupPath = path.join(BOOKS_DIR, `orig-${id}.pdf`);
+      if (!fs.existsSync(origBackupPath)) {
+        try { fs.copyFileSync(oldAbsPath, origBackupPath); } catch (_) {}
+      }
+    }
     const applied = await renderMarkdownPagesToVectorPdf(srcBytes, b.markdownByPage || {}, {
       fontId: b.fontId || '',
       baseFontSize: b.baseFontSize || 10.8,
@@ -1355,6 +1376,7 @@ router.post('/books/:id/rebuild-vector', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(info.lastInsertRowid);
+      saveVisionDraftMerge('book', info.lastInsertRowid, b.markdownByPage || {}, b.assetsByPage || {});
       triggerAutoPushIfEnabled();
       return res.status(201).json({
         book: created,
@@ -1375,6 +1397,7 @@ router.post('/books/:id/rebuild-vector', async (req, res) => {
     } catch (_) {}
 
     const updated = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    saveVisionDraftMerge('book', id, b.markdownByPage || {}, b.assetsByPage || {});
     triggerAutoPushIfEnabled();
     return res.json({
       book: updated,
@@ -1385,6 +1408,369 @@ router.post('/books/:id/rebuild-vector', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message || '纯矢量 PDF 重排保存失败' });
   }
+});
+
+function getVisionDraft(kind, id) {
+  const key = `vision_draft:${kind}:${id}`;
+  const row = db.prepare('SELECT value FROM eb_settings WHERE key = ?').get(key);
+  const parsed = row ? safeParse(row.value, {}) : {};
+  return {
+    markdownByPage: (parsed.markdownByPage && typeof parsed.markdownByPage === 'object') ? parsed.markdownByPage : {},
+    assetsByPage: (parsed.assetsByPage && typeof parsed.assetsByPage === 'object') ? parsed.assetsByPage : {}
+  };
+}
+
+function saveVisionDraftMerge(kind, id, mdPatch = {}, assetsPatch = {}) {
+  try {
+    const cur = getVisionDraft(kind, id);
+    for (const [k, v] of Object.entries(mdPatch || {})) {
+      if (typeof v === 'string' && v.trim()) cur.markdownByPage[String(k)] = v;
+    }
+    for (const [k, v] of Object.entries(assetsPatch || {})) {
+      if (v && typeof v === 'object') cur.assetsByPage[String(k)] = v;
+    }
+    const key = `vision_draft:${kind}:${id}`;
+    db.prepare(`
+      INSERT INTO eb_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, JSON.stringify(cur));
+  } catch (_) {}
+}
+
+function shiftVisionDraftAfterDelete(kind, id, delSet) {
+  try {
+    const cur = getVisionDraft(kind, id);
+    const shiftObj = (obj) => {
+      const next = {};
+      for (const [k, v] of Object.entries(obj || {})) {
+        const p = Math.floor(Number(k));
+        if (!Number.isFinite(p) || p < 1 || delSet.has(p)) continue;
+        let removedBefore = 0;
+        for (const d of delSet) {
+          if (d < p) removedBefore++;
+        }
+        next[String(p - removedBefore)] = v;
+      }
+      return next;
+    };
+    const nextDraft = {
+      markdownByPage: shiftObj(cur.markdownByPage),
+      assetsByPage: shiftObj(cur.assetsByPage)
+    };
+    const key = `vision_draft:${kind}:${id}`;
+    db.prepare(`
+      INSERT INTO eb_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, JSON.stringify(nextDraft));
+  } catch (_) {}
+}
+
+// 获取新书库 PDF 保留的原稿底页（用于大模型识图与框选截取配图；若早期已被覆盖且保留了 source_items，则自动从原课本还原原稿缓存）
+router.get('/generated/:id/original-file', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'PDF 记录不存在' });
+
+    const origBackupPath = path.join(GENERATED_DIR, `orig-${id}.pdf`);
+    if (fs.existsSync(origBackupPath)) {
+      return sendPdfAttachment(res, origBackupPath, `${existing.title}_原稿`, true);
+    }
+
+    const srcItems = safeParse(existing.source_items, []);
+    if (Array.isArray(srcItems) && srcItems.length > 0) {
+      const exportOpts = safeParse(existing.export_opts, {});
+      const pdfBuf = await buildPdfFromItems(srcItems, { ...exportOpts, title: existing.title });
+      fs.writeFileSync(origBackupPath, pdfBuf);
+      return sendPdfAttachment(res, origBackupPath, `${existing.title}_原稿`, true);
+    }
+
+    return res.status(404).json({ error: '暂无单独保存的原稿备份' });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '读取原稿失败' });
+  }
+});
+
+// 获取原课本 PDF 保留的原稿底页
+router.get('/books/:id/original-file', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: '电子课本不存在' });
+  const origBackupPath = path.join(BOOKS_DIR, `orig-${id}.pdf`);
+  if (!fs.existsSync(origBackupPath)) {
+    return res.status(404).json({ error: '暂无单独保存的原稿备份' });
+  }
+  return sendPdfAttachment(res, origBackupPath, `${existing.title}_原稿`, true);
+});
+
+function replaceVisionDraftRange(kind, id, startPage, endPage, rangePages = [], baseDraft = null) {
+  try {
+    const cur = baseDraft || getVisionDraft(kind, id);
+    const oldCount = endPage - startPage + 1;
+    const newCount = rangePages.length;
+    const delta = newCount - oldCount;
+
+    const rebuildObj = (obj) => {
+      const next = {};
+      for (const [k, v] of Object.entries(obj || {})) {
+        const p = Math.floor(Number(k));
+        if (!Number.isFinite(p) || p < 1) continue;
+        if (p < startPage) {
+          next[String(p)] = v;
+        } else if (p > endPage) {
+          next[String(p + delta)] = v;
+        }
+      }
+      return next;
+    };
+
+    const nextMd = rebuildObj(cur.markdownByPage);
+    const nextAssets = rebuildObj(cur.assetsByPage);
+    for (const rp of rangePages) {
+      if (rp.markdown && rp.markdown.trim()) {
+        nextMd[String(rp.pageNum)] = rp.markdown;
+      }
+      if (rp.assets && Object.keys(rp.assets).length > 0) {
+        nextAssets[String(rp.pageNum)] = rp.assets;
+      }
+    }
+
+    const nextDraft = { markdownByPage: nextMd, assetsByPage: nextAssets };
+    const key = `vision_draft:${kind}:${id}`;
+    db.prepare(`
+      INSERT INTO eb_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, JSON.stringify(nextDraft));
+    return nextDraft;
+  } catch (_) {
+    return getVisionDraft(kind, id);
+  }
+}
+
+// 新书库 PDF：页面智能整理（将后页内容前移消除空行，尽量让同一道题与代码完整在同一页内）
+router.post('/generated/:id/reflow-pages', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: 'PDF 记录不存在' });
+    }
+    const oldAbsPath = path.join(GENERATED_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    if (saveMode === 'overwrite') {
+      const origBackupPath = path.join(GENERATED_DIR, `orig-${id}.pdf`);
+      if (!fs.existsSync(origBackupPath)) {
+        try { fs.copyFileSync(oldAbsPath, origBackupPath); } catch (_) {}
+      }
+    }
+
+    const result = await reflowMarkdownPagesToVectorPdf(srcBytes, {
+      startPage: b.startPage,
+      endPage: b.endPage,
+      markdownByPage: b.markdownByPage || {},
+      assetsByPage: b.assetsByPage || {},
+      fontId: b.fontId || '',
+      baseFontSize: b.baseFontSize || 13.5,
+      keepQuestionTogether: b.keepQuestionTogether !== false,
+      mergeSplitCode: b.mergeSplitCode !== false,
+      keepFigureHints: b.keepFigureHints !== false,
+      maxImageWidthPct: b.maxImageWidthPct || 0
+    });
+
+    const newFileName = `gen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(GENERATED_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, result.pdfBytes);
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（页面整理版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_generated (title, subject, grade, page_count, file_size, file_path, cover_data, source_summary, source_items, export_opts, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        result.totalPages,
+        result.pdfBytes.length,
+        newFileName,
+        existing.cover_data,
+        existing.source_summary,
+        existing.source_items,
+        existing.export_opts,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      const baseDraft = getVisionDraft('generated', id);
+      const nextDraft = replaceVisionDraftRange('generated', info.lastInsertRowid, result.startPage, result.endPage, result.rangePages, baseDraft);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        item: {
+          ...created,
+          source_items: safeParse(created.source_items, []),
+          export_opts: safeParse(created.export_opts, {})
+        },
+        mode: 'copy',
+        startPage: result.startPage,
+        endPage: result.endPage,
+        oldRangeCount: result.oldRangeCount,
+        newRangeCount: result.newRangeCount,
+        totalPages: result.totalPages,
+        pendingFigures: result.pendingFigures || [],
+        draft: nextDraft
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_generated
+      SET file_path = ?, page_count = ?, file_size = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, result.totalPages, result.pdfBytes.length, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(id);
+    const nextDraft = replaceVisionDraftRange('generated', id, result.startPage, result.endPage, result.rangePages);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      item: {
+        ...updated,
+        source_items: safeParse(updated.source_items, []),
+        export_opts: safeParse(updated.export_opts, {})
+      },
+      mode: 'overwrite',
+      startPage: result.startPage,
+      endPage: result.endPage,
+      oldRangeCount: result.oldRangeCount,
+      newRangeCount: result.newRangeCount,
+      totalPages: result.totalPages,
+      pendingFigures: result.pendingFigures || [],
+      draft: nextDraft
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '页面整理失败' });
+  }
+});
+
+// 原课本 PDF：页面智能整理
+router.post('/books/:id/reflow-pages', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    if (!existing || !existing.file_path) {
+      return res.status(404).json({ error: '电子课本不存在' });
+    }
+    const oldAbsPath = path.join(BOOKS_DIR, existing.file_path);
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: '磁盘上的 PDF 文件不存在' });
+    }
+
+    const b = req.body || {};
+    const saveMode = b.saveMode === 'copy' ? 'copy' : 'overwrite';
+    const srcBytes = fs.readFileSync(oldAbsPath);
+    if (saveMode === 'overwrite') {
+      const origBackupPath = path.join(BOOKS_DIR, `orig-${id}.pdf`);
+      if (!fs.existsSync(origBackupPath)) {
+        try { fs.copyFileSync(oldAbsPath, origBackupPath); } catch (_) {}
+      }
+    }
+
+    const result = await reflowMarkdownPagesToVectorPdf(srcBytes, {
+      startPage: b.startPage,
+      endPage: b.endPage,
+      markdownByPage: b.markdownByPage || {},
+      assetsByPage: b.assetsByPage || {},
+      fontId: b.fontId || '',
+      baseFontSize: b.baseFontSize || 13.5,
+      keepQuestionTogether: b.keepQuestionTogether !== false,
+      mergeSplitCode: b.mergeSplitCode !== false,
+      keepFigureHints: b.keepFigureHints !== false,
+      maxImageWidthPct: b.maxImageWidthPct || 0
+    });
+
+    const newFileName = `book-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`;
+    const newAbsPath = path.join(BOOKS_DIR, newFileName);
+    fs.writeFileSync(newAbsPath, result.pdfBytes);
+
+    if (saveMode === 'copy') {
+      const nextTitle = (typeof b.newTitle === 'string' && b.newTitle.trim())
+        ? b.newTitle.trim()
+        : `${existing.title}（页面整理版）`;
+      const info = db.prepare(`
+        INSERT INTO eb_books (title, subject, grade, page_count, file_size, file_path, cover_data, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        nextTitle,
+        existing.subject,
+        existing.grade,
+        result.totalPages,
+        result.pdfBytes.length,
+        newFileName,
+        existing.cover_data,
+        existing.notes
+      );
+      const created = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(info.lastInsertRowid);
+      const baseDraft = getVisionDraft('book', id);
+      const nextDraft = replaceVisionDraftRange('book', info.lastInsertRowid, result.startPage, result.endPage, result.rangePages, baseDraft);
+      triggerAutoPushIfEnabled();
+      return res.status(201).json({
+        book: created,
+        mode: 'copy',
+        startPage: result.startPage,
+        endPage: result.endPage,
+        oldRangeCount: result.oldRangeCount,
+        newRangeCount: result.newRangeCount,
+        totalPages: result.totalPages,
+        pendingFigures: result.pendingFigures || [],
+        draft: nextDraft
+      });
+    }
+
+    db.prepare(`
+      UPDATE eb_books
+      SET file_path = ?, page_count = ?, file_size = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(newFileName, result.totalPages, result.pdfBytes.length, id);
+
+    try {
+      if (fs.existsSync(oldAbsPath)) fs.unlinkSync(oldAbsPath);
+    } catch (_) {}
+
+    const updated = db.prepare('SELECT * FROM eb_books WHERE id = ?').get(id);
+    const nextDraft = replaceVisionDraftRange('book', id, result.startPage, result.endPage, result.rangePages);
+    triggerAutoPushIfEnabled();
+    return res.json({
+      book: updated,
+      mode: 'overwrite',
+      startPage: result.startPage,
+      endPage: result.endPage,
+      oldRangeCount: result.oldRangeCount,
+      newRangeCount: result.newRangeCount,
+      totalPages: result.totalPages,
+      pendingFigures: result.pendingFigures || [],
+      draft: nextDraft
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '页面整理失败' });
+  }
+});
+
+// 读取已保存的大模型转写草稿（文字与配图），方便二次编辑
+router.get('/generated/:id/vision-draft', (req, res) => {
+  res.json(getVisionDraft('generated', Number(req.params.id)));
+});
+
+router.get('/books/:id/vision-draft', (req, res) => {
+  res.json(getVisionDraft('book', Number(req.params.id)));
 });
 
 // 新书库 PDF 写入高清矢量文字（OCR 重绘后写回原 PDF 或另存副本）
@@ -1443,6 +1829,7 @@ router.post('/generated/:id/enhance-text', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      saveVisionDraftMerge('generated', info.lastInsertRowid, b.markdownByPage || {}, b.assetsByPage || {});
       triggerAutoPushIfEnabled();
       return res.status(201).json({
         item: {
@@ -1622,6 +2009,7 @@ router.post('/generated/:id/enhance-clarity', async (req, res) => {
         existing.notes
       );
       const created = db.prepare('SELECT * FROM eb_generated WHERE id = ?').get(info.lastInsertRowid);
+      saveVisionDraftMerge('generated', info.lastInsertRowid, b.markdownByPage || {}, b.assetsByPage || {});
       triggerAutoPushIfEnabled();
       return res.status(201).json({
         item: {

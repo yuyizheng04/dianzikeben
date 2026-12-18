@@ -478,7 +478,7 @@
                   ${b.notes ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">${esc(b.notes)}</div>` : ''}
                 </div>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">
+              <div class="eb-book-actions">
                 <button class="btn btn-primary-it" data-edit-pages="${b.id}" style="padding:6px 12px;font-size:12.5px;" title="可视化浏览并删除该电子课本中的部分页面">
                   ✎ 编辑课本
                 </button>
@@ -486,7 +486,7 @@
                   ${iconMarkup('scissors', '#fff')} 截取页面
                 </button>
                 <button class="btn" data-preview-book="${b.id}" style="padding:6px 10px;font-size:12px;">预览</button>
-                <button class="btn" data-enhance-book="${b.id}" style="padding:6px 10px;font-size:12px;" title="离线识别模糊文字并以高清矢量中文重绘到 PDF 上">✨ 提高清晰度</button>
+                <button class="btn" data-enhance-book="${b.id}" style="padding:6px 10px;font-size:12px;" title="一键高清增强或大模型识图转矢量写回 PDF">✨ 提高清晰度</button>
                 <button class="btn" data-edit-book="${b.id}" style="padding:6px 10px;font-size:12px;">改信息</button>
                 <a class="btn" href="/api/ebooks/books/${b.id}/file?download=1" style="padding:6px 10px;font-size:12px;">下载</a>
                 <button class="btn btn-danger-soft" data-del-book="${b.id}" style="padding:6px 10px;font-size:12px;">删除</button>
@@ -3562,9 +3562,9 @@
     }
   }
 
-  /** PDF 清晰度增强入口：默认进入「直接高清增强（零错字）」，支持一键切换「OCR 矢量文字重绘」 */
+  /** PDF 清晰度增强入口：默认进入「🤖 大模型识图转纯矢量 PDF」，支持一键切换另外两种模式 */
   function openPdfEnhanceModal(target, initialPage = 1) {
-    return openPdfDirectClarityModal(target, initialPage);
+    return openPdfVisionTextModal(target, initialPage);
   }
 
   /**
@@ -3945,6 +3945,10 @@
         try { doc.destroy(); } catch (_) {}
         doc = null;
       }
+      if (origDoc) {
+        try { origDoc.destroy(); } catch (_) {}
+        origDoc = null;
+      }
       closeModal();
     };
     document.getElementById('clr-close').addEventListener('click', cleanup);
@@ -4276,7 +4280,133 @@
     }
   }
 
-  /** 轻量 Markdown 预览渲染（支持标题、段落、表格、代码块、内嵌配图，严格 HTML 转义） */
+  /** 前端 Python 代码段自动检测、加框与逻辑 4 空格缩进（用于复制左侧矢量页与一键格式化） */
+  function autoFormatPythonBlocksFrontend(markdown) {
+    const isPyLine = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return false;
+      if (/^(#{1,6}\s|\||!\[|<!--|[A-D]\s*[.．、])/.test(s)) return false;
+      if (/^(例\s*\d+|第[一二三四五六七八九十\d]+[讲章节]|[一二三四五六七八九十]+[、.．]|\d+[、.．]\s*[\u4e00-\u9fff]|解析[:：]|执行该程序段|下列|答案[:：]|说明[:：])/.test(s)) return false;
+      if (/^[\u4e00-\u9fff（(【]/.test(s)) return false;
+      if (/^(?:if(?:\s|["'(])|elif(?:\s|["'(])|else\s*:|for\s+\w|while(?:\s|["'(])|def\s+\w|class\s+\w|try\s*:|except(?:\s|:)|finally\s*:|return\b|break\b|continue\b|pass\b|import\s+\w|from\s+\w+\s+import\b|with\s+)/.test(s)) return true;
+      if (/^(?:print\s*\(|input\s*\(|#)/.test(s)) return true;
+      if (/^[A-Za-z_][A-Za-z0-9_.\[\],\s]*\s*(?:\+=|-=|\*=|\/=|\/\/=|%=|=)\s*.+/.test(s)) {
+        const noComment = s.split('#')[0];
+        const noStr = noComment.replace(/(["'“”])(?:\\.|[^"'“”])*\1/g, '');
+        if (/[\u4e00-\u9fff]/.test(noStr)) return false;
+        return true;
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\s*\(.*\)\s*(?:#.*)?$/.test(s)) return true;
+      return false;
+    };
+    const normSyntax = (line) => {
+      let s = String(line || '').trim().replace(/^(if|elif|while)(["'(])/g, '$1 $2');
+      if (/^(if|elif|else|for|while|def|class|try|except|finally)\b/.test(s) && s.endsWith('：')) {
+        s = s.slice(0, -1) + ':';
+      }
+      return s;
+    };
+    const indentPy = (rawLines) => {
+      const lines = rawLines.map(l => String(l || '').replace(/\t/g, '    '));
+      const nonEmpty = lines.filter(l => l.trim().length > 0);
+      if (!nonEmpty.length) return lines;
+      if (nonEmpty.some(l => /^ {2,}\S/.test(l))) {
+        return lines.map(l => {
+          const m = l.match(/^(\s*)(.*)$/);
+          const body = normSyntax(m ? m[2] : l);
+          return body ? (m ? m[1] : '') + body : '';
+        });
+      }
+      const stack = [];
+      const out = [];
+      for (let idx = 0; idx < lines.length; idx++) {
+        const body = normSyntax(lines[idx]);
+        if (!body) { out.push(''); continue; }
+        let level = stack.length;
+        if (/^elif\b/.test(body) || /^else\s*:/.test(body)) {
+          let found = -1;
+          for (let k = stack.length - 1; k >= 0; k--) {
+            if (stack[k].kind === 'if') { found = k; break; }
+          }
+          if (found >= 0) { level = stack[found].level; stack.length = found; }
+          else level = Math.max(0, stack.length - 1);
+          out.push('    '.repeat(level) + body);
+          stack.push({ kind: /^elif\b/.test(body) ? 'if' : 'else', level, bodyCount: 0 });
+          continue;
+        }
+        if (/^(except\b|finally\s*:)/.test(body)) {
+          let found = -1;
+          for (let k = stack.length - 1; k >= 0; k--) {
+            if (stack[k].kind === 'try') { found = k; break; }
+          }
+          if (found >= 0) { level = stack[found].level; stack.length = found; }
+          else level = Math.max(0, stack.length - 1);
+          out.push('    '.repeat(level) + body);
+          stack.push({ kind: /^except\b/.test(body) ? 'try' : 'finally', level, bodyCount: 0 });
+          continue;
+        }
+        if (/^return\b/.test(body) && stack.length >= 2) {
+          const top = stack[stack.length - 1];
+          const defIdx = stack.findIndex(s => s.kind === 'def');
+          const isLastNonEmpty = lines.slice(idx + 1).every(l => !String(l || '').trim());
+          if (top.kind === 'loop' && top.bodyCount > 0 && defIdx >= 0 && isLastNonEmpty) {
+            stack.length = defIdx + 1;
+            level = stack[defIdx].level + 1;
+          }
+        }
+        if (stack.length > 0) stack[stack.length - 1].bodyCount++;
+        out.push('    '.repeat(level) + body);
+        const codeNoComment = body.split('#')[0].trim();
+        if (codeNoComment.endsWith(':')) {
+          if (/^if\b/.test(codeNoComment)) stack.push({ kind: 'if', level, bodyCount: 0 });
+          else if (/^try\s*:/.test(codeNoComment)) stack.push({ kind: 'try', level, bodyCount: 0 });
+          else if (/^(for|while)\b/.test(codeNoComment)) stack.push({ kind: 'loop', level, bodyCount: 0 });
+          else stack.push({ kind: 'def', level, bodyCount: 0 });
+        }
+      }
+      return out;
+    };
+
+    const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (t.startsWith('```')) {
+        const fence = lines[i];
+        const isPy = /^```(?:python|py)?\s*$/i.test(t);
+        i++;
+        const blk = [];
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          blk.push(lines[i]);
+          i++;
+        }
+        const closeFence = i < lines.length ? lines[i++] : '```';
+        out.push(fence, ...(isPy ? indentPy(blk) : blk), closeFence);
+        continue;
+      }
+      if (isPyLine(lines[i])) {
+        const collected = [];
+        let j = i;
+        while (j < lines.length) {
+          if (isPyLine(lines[j])) { collected.push(lines[j]); j++; }
+          else if (!lines[j].trim() && j + 1 < lines.length && isPyLine(lines[j + 1])) { j++; }
+          else break;
+        }
+        const hasCtrl = collected.some(l => /^(if|elif|else|for|while|def|class)\b/.test(normSyntax(l)));
+        if (collected.length >= 2 || hasCtrl) {
+          out.push('```python', ...indentPy(collected), '```');
+          i = j;
+          continue;
+        }
+      }
+      out.push(lines[i]);
+      i++;
+    }
+    return { text: out.join('\n'), indentPy };
+  }
+
+  /** 轻量 Markdown 预览渲染（支持标题、段落、表格、代码块、可拖动内嵌配图，严格 HTML 转义） */
   function renderSimpleMarkdownHtml(md, pageAssets = {}) {
     const lines = String(md || '').replace(/\r\n/g, '\n').split('\n');
     const html = [];
@@ -4287,42 +4417,106 @@
       const cells = t.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
       return cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c));
     };
-    const cleanInline = (s) => String(s || '')
+    const cleanLatex = (raw) => {
+      const cvt = (e) => String(e || '')
+        .replace(/\\text\{([^{}]*)\}/g, '$1')
+        .replace(/\\mathrm\{([^{}]*)\}/g, '$1')
+        .replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '$1/$2')
+        .replace(/\\leq\b|\\le\b/g, '≤')
+        .replace(/\\geq\b|\\ge\b/g, '≥')
+        .replace(/\\neq\b|\\ne\b/g, '≠')
+        .replace(/\\times\b/g, '×')
+        .replace(/\\div\b/g, '÷')
+        .replace(/\\pm\b/g, '±')
+        .replace(/\\cdot\b/g, '·')
+        .replace(/\\approx\b/g, '≈')
+        .replace(/\\leftarrow\b|\\gets\b/g, '←')
+        .replace(/\\rightarrow\b|\\to\b/g, '→')
+        .replace(/\\([%&_#{}])/g, '$1')
+        .trim();
+      return String(raw || '')
+        .replace(/\$\$([^$\n]+?)\$\$/g, (_, e) => cvt(e))
+        .replace(/\\\((.+?)\\\)/g, (_, e) => cvt(e))
+        .replace(/\\\[(.+?)\\\]/g, (_, e) => cvt(e))
+        .replace(/\$([^\s$](?:[^$\n]*?[^\s$])?)\$/g, (_, e) => cvt(e));
+    };
+    const decodeEntities = (s) => String(s || '')
+      .replace(/<\/?(?:div|span|p|u|b|strong|em|i|font|center|section|pre|code)\b[^>]*>/gi, '')
+      .replace(/&nbsp;|&#160;|&ensp;|&emsp;|&thinsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&amp;/gi, '&');
+    const renderBlankHtml = (escapedStr) => String(escapedStr || '')
+      .replace(/\[\[BLANK\]\]|[\[【]\s*(?:空白?|填空|长方形|矩形|代码)?(?:方框|空框|框)\s*[\]】]/g, '<span class="eb-inline-blank" title="长方形填空框"></span>')
+      .replace(/(?<![A-Za-z0-9_])_{2,}\s*([①-⑩])\s*_{2,}(?![A-Za-z0-9_])|([①-⑩])\s*(?<![A-Za-z0-9_])_{3,}(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])_{3,}(?![A-Za-z0-9_])\s*([①-⑩])/g, (_, n1, n2, n3) => `<span class="eb-inline-line eb-inline-line-num" title="带编号划线填空">${n1 || n2 || n3}</span>`)
+      .replace(/(?<![A-Za-z0-9_])_{4,}(?![A-Za-z0-9_])/g, '<span class="eb-inline-line" title="划线填空"></span>');
+    const cleanInline = (s) => decodeEntities(cleanLatex(s))
       .replace(/\\([*_~<>[\]|#`])/g, '$1')
       .replace(/(^|[\s（(，。；：、])\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*(?=$|[\s）)，。；：、])/g, '$1$2')
       .replace(/`([^`]+)`/g, '$1')
       .trim();
+    const { indentPy } = autoFormatPythonBlocksFrontend('');
+    const renderTableCellHtml = (rawCell) => {
+      const cleaned = cleanInline(rawCell);
+      const parts = cleaned.split(/<br\s*\/?>/i);
+      const looksLikePy = parts.length >= 2 && parts.some(p => /^(?:def |while |for |if |elif |else:|return\b|print\s*\()/.test(p.trim()));
+      if (looksLikePy) {
+        // 表格内并排代码用紧凑 2 空格缩进 + 顶部左对齐，避免窄列折行错乱
+        const indented = indentPy(parts).map(l => l.replace(/^( +)/, m => ' '.repeat(Math.round(m.length / 2)))).join('\n');
+        return { html: `<div class="eb-td-code">${renderBlankHtml(esc(indented))}</div>`, isCode: true };
+      }
+      if (parts.length > 1) {
+        return { html: parts.map(p => renderBlankHtml(esc(p.trim()))).join('<br/>'), isCode: false };
+      }
+      return { html: renderBlankHtml(esc(cleaned)), isCode: false };
+    };
     const splitRow = (l) => {
       let t = l.trim();
       if (t.startsWith('|')) t = t.slice(1);
       if (t.endsWith('|')) t = t.slice(0, -1);
-      return t.split('|').map(c => esc(cleanInline(c)));
+      return t.split('|').map(c => renderTableCellHtml(c));
     };
     while (i < lines.length) {
+      const startIdx = i;
       const t = lines[i].trim();
       if (!t) { i++; continue; }
       const cm = t.match(/^<!--([\s\S]*)-->$/);
       if (cm) {
-        html.push(`<div style="margin:6px 0;padding:6px 10px;border:1px dashed #fb923c;border-radius:8px;background:#fff7ed;color:#9a3412;font-size:12px;">💡 ${esc(cm[1].trim())}</div>`);
+        html.push(`<div class="eb-md-block" data-block-type="hint" data-line-start="${startIdx}" data-line-end="${startIdx}" style="margin:6px 0;padding:6px 10px;border:1px dashed #fb923c;border-radius:8px;background:#fff7ed;color:#9a3412;font-size:12px;">💡 ${esc(cm[1].trim())}（可直接把配图拖到此处替换）</div>`);
         i++;
         continue;
       }
       const im = t.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
       if (im) {
         let alt = im[1].trim();
-        let widthPct = 70;
+        let widthPct = 42;
         const wm = alt.match(/^(.*?)\|\s*(\d{1,3})%?$/);
         if (wm) {
           alt = wm[1].trim();
-          widthPct = Math.max(15, Math.min(100, Number(wm[2]) || 70));
+          widthPct = Math.max(15, Math.min(100, Number(wm[2]) || 42));
         }
         const rawSrc = im[2].trim();
         const imgUrl = rawSrc.startsWith('asset:') ? (pageAssets[rawSrc.slice(6).trim()] || '') : (rawSrc.startsWith('data:image/') ? rawSrc : '');
-        if (imgUrl) {
-          html.push(`<div style="text-align:center;margin:8px 0;"><img src="${imgUrl}" alt="${esc(alt)}" style="max-width:${widthPct}%;height:auto;border:1px solid #e2e8f0;border-radius:6px;background:#fff;" /></div>`);
-        } else {
-          html.push(`<div style="text-align:center;margin:6px 0;padding:8px;border:1px dashed #94a3b8;border-radius:6px;color:#64748b;font-size:12px;">[未找到配图：${esc(rawSrc)}]</div>`);
-        }
+        const maxPreviewH = Math.round(130 + widthPct * 2.0);
+        const body = imgUrl
+          ? `<img src="${imgUrl}" alt="${esc(alt)}" draggable="false" style="max-width:${widthPct}%;max-height:${maxPreviewH}px;width:auto;height:auto;object-fit:contain;border:1px solid #e2e8f0;border-radius:6px;background:#fff;pointer-events:none;" />`
+          : `<div style="padding:8px;color:#64748b;font-size:12px;">[未找到配图：${esc(rawSrc)}]</div>`;
+        const fidAttr = rawSrc.startsWith('asset:') ? rawSrc.slice(6).trim() : '';
+        html.push(`
+          <div class="eb-md-block eb-md-img-block" draggable="true" data-block-type="image" data-line-start="${startIdx}" data-line-end="${startIdx}" data-img-line="${startIdx}">
+            <div class="eb-md-img-bar">
+              <span>⠿ 按住拖动调整配图位置（${widthPct}%）</span>
+              <div style="display:flex;gap:4px;">
+                ${fidAttr ? `<button type="button" class="eb-ocr-mini-btn" data-md-edit-fig="${esc(fidAttr)}" title="打开裁剪与擦除编辑器，裁掉多余白边或擦除误入文字">✂️🧹 裁剪/擦除</button>` : ''}
+                <button type="button" class="eb-ocr-mini-btn" data-md-move="up" data-line="${startIdx}" title="向上移动一段">↑ 上移</button>
+                <button type="button" class="eb-ocr-mini-btn" data-md-move="down" data-line="${startIdx}" title="向下移动一段">↓ 下移</button>
+              </div>
+            </div>
+            ${body}
+          </div>
+        `);
         i++;
         continue;
       }
@@ -4333,8 +4527,20 @@
           code.push(lines[i]);
           i++;
         }
+        const endIdx = i < lines.length ? i : lines.length - 1;
         if (i < lines.length) i++;
-        html.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+        html.push(`<div class="eb-md-block" data-block-type="code" data-line-start="${startIdx}" data-line-end="${endIdx}"><pre><code>${renderBlankHtml(esc(code.join('\n')))}</code></pre></div>`);
+        continue;
+      }
+      if (/^>\s?/.test(t)) {
+        const boxLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          const content = cleanInline(lines[i].trim().replace(/^>\s?/, ''));
+          if (content) boxLines.push(renderBlankHtml(esc(content)));
+          i++;
+        }
+        const endIdx = i - 1;
+        html.push(`<div class="eb-md-block" data-block-type="textbox" data-line-start="${startIdx}" data-line-end="${endIdx}"><div class="eb-md-textbox">${boxLines.join('<br/>')}</div></div>`);
         continue;
       }
       if (t.includes('|') && i + 1 < lines.length && isSep(lines[i + 1])) {
@@ -4346,20 +4552,460 @@
           bodyRows.push(splitRow(lines[i]));
           i++;
         }
-        html.push(`<table><thead><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${heads.map((_, c) => `<td>${r[c] || ''}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        const endIdx = i - 1;
+        const hasCodeTable = bodyRows.some(r => r.some(cell => cell && cell.isCode));
+        const tblCls = hasCodeTable ? ' class="eb-code-table"' : '';
+        html.push(`<div class="eb-md-block" data-block-type="table" data-line-start="${startIdx}" data-line-end="${endIdx}"><table${tblCls}><thead><tr>${heads.map(h => `<th>${h.html}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${heads.map((_, c) => {
+          const cell = r[c] || { html: '', isCode: false };
+          return `<td${cell.isCode ? ' style="vertical-align:top;text-align:left;"' : ''}>${cell.html}</td>`;
+        }).join('')}</tr>`).join('')}</tbody></table></div>`);
         continue;
       }
-      const hm = t.match(/^(#{1,3})\s+(.+)$/);
+      const hm = t.match(/^(#{1,6})\s+(.+)$/);
       if (hm) {
-        const lvl = hm[1].length;
-        html.push(`<h${lvl}>${esc(cleanInline(hm[2]))}</h${lvl}>`);
+        const lvl = Math.min(6, hm[1].length);
+        html.push(`<div class="eb-md-block" data-block-type="heading" data-line-start="${startIdx}" data-line-end="${startIdx}"><h${lvl}>${esc(cleanInline(hm[2]))}</h${lvl}></div>`);
         i++;
         continue;
       }
-      html.push(`<p style="margin:4px 0;">${esc(cleanInline(t))}</p>`);
+      const parseChoiceOpt = (raw) => {
+        const s = cleanInline(raw);
+        if (!s || s.includes('|') || s.startsWith('>') || s.startsWith('#') || s.startsWith('![')) return null;
+        if (/(?:^|\s)[A-D]\s*[.．、].+\s+[B-D]\s*[.．、]/.test(s)) return null;
+        const cm2 = s.match(/^([A-D])\s*[.．、]\s*(.+)$/);
+        if (!cm2) return null;
+        return { letter: cm2[1], text: `${cm2[1]}. ${cm2[2].trim()}` };
+      };
+      const calcVisW = (str) => {
+        let w = 0;
+        for (const ch of Array.from(String(str || ''))) w += ch.charCodeAt(0) > 127 ? 2 : 1;
+        return w;
+      };
+      const firstChoice = parseChoiceOpt(t);
+      if (firstChoice && firstChoice.letter === 'A') {
+        const expected = ['A', 'B', 'C', 'D'];
+        const found = [{ ...firstChoice, lineIdx: startIdx }];
+        let j = i + 1;
+        while (j < lines.length && found.length < 4) {
+          let k = j;
+          if (k < lines.length && !lines[k].trim()) k++;
+          if (k >= lines.length) break;
+          const nextOpt = parseChoiceOpt(lines[k]);
+          if (nextOpt && nextOpt.letter === expected[found.length]) {
+            found.push({ ...nextOpt, lineIdx: k });
+            j = k + 1;
+          } else {
+            break;
+          }
+        }
+        if (found.length === 4) {
+          const ws = found.map(o => calcVisW(o.text));
+          const sum4 = ws.reduce((a, b) => a + b, 0);
+          const lastIdx = found[found.length - 1].lineIdx;
+          if (sum4 + 9 <= 66) {
+            html.push(`<div class="eb-md-block" data-block-type="paragraph" data-line-start="${startIdx}" data-line-end="${lastIdx}"><div class="eb-choice-row">${found.map(o => `<span>${renderBlankHtml(esc(o.text))}</span>`).join('')}</div></div>`);
+            i = j;
+            continue;
+          }
+          if (ws[0] + ws[1] + 4 <= 64 && ws[2] + ws[3] + 4 <= 64) {
+            html.push(`<div class="eb-md-block" data-block-type="paragraph" data-line-start="${startIdx}" data-line-end="${lastIdx}"><div class="eb-choice-row"><span>${renderBlankHtml(esc(found[0].text))}</span><span>${renderBlankHtml(esc(found[1].text))}</span></div><div class="eb-choice-row"><span>${renderBlankHtml(esc(found[2].text))}</span><span>${renderBlankHtml(esc(found[3].text))}</span></div></div>`);
+            i = j;
+            continue;
+          }
+        }
+      }
+      html.push(`<div class="eb-md-block" data-block-type="paragraph" data-line-start="${startIdx}" data-line-end="${startIdx}"><p style="margin:4px 0;white-space:pre-wrap;">${renderBlankHtml(esc(cleanInline(t)))}</p></div>`);
       i++;
     }
     return html.join('') || '<div style="color:var(--text-muted);text-align:center;padding:40px;">暂无内容</div>';
+  }
+
+  /** 独立顶层配图裁剪与擦除弹窗（不关闭下层大模型识图弹窗，支持框选擦除/画笔涂擦/吸管取色/框选裁剪/多步撤销） */
+  function openFigureEditOverlay(initialDataUrl, title, onSave) {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.style.zIndex = '260';
+
+    let mode = 'erase-rect'; // 'erase-rect' | 'crop' | 'brush' | 'eyedropper'
+    let eraseColor = '#ffffff';
+    let brushPx = 20;
+    let zoom = 1.0;
+    let cropRect = null; // 归一化 { x, y, w, h }
+    let dragStart = null;
+    let liveRect = null;
+    let brushPts = null;
+
+    const workCanvas = document.createElement('canvas');
+    const undoStack = []; // DataURL snapshots
+
+    backdrop.innerHTML = `
+      <div class="modal-card wide" style="max-width:960px;">
+        <div class="modal-header" style="margin-bottom:10px;">
+          <div>
+            <h3 style="font-size:16px;font-weight:900;">✂️🧹 配图裁剪与擦除 · ${esc(title || '配图')}</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
+              可先用「⬜ 框选擦除 / 🖌 画笔」擦掉多余文字或噪点，再用「✂️ 框选裁剪」裁掉白边（支持多步撤销，不影响下方已识别文字）
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn" id="fige-zout" style="padding:4px 9px;">－</button>
+            <span id="fige-zlbl" style="font-family:var(--font-mono);font-size:12px;min-width:44px;text-align:center;font-weight:700;">100%</span>
+            <button type="button" class="btn" id="fige-zin" style="padding:4px 9px;">＋</button>
+            <button type="button" class="btn" id="fige-close" style="padding:4px 10px;">取消</button>
+          </div>
+        </div>
+
+        <div class="eb-fe-toolbar">
+          <div class="eb-fe-group">
+            <button type="button" class="btn eb-fe-tool active" id="fige-mode-rect" title="拖动矩形一键白色擦除多余文字或杂边">⬜ 框选擦除</button>
+            <button type="button" class="btn eb-fe-tool" id="fige-mode-brush" title="按住左键自由涂抹擦除">🖌 画笔涂擦</button>
+            <button type="button" class="btn eb-fe-tool" id="fige-mode-crop" title="拖动框选保留区域后点击确认裁剪">✂️ 框选裁剪</button>
+            <button type="button" class="btn eb-fe-tool" id="fige-mode-dropper" title="点击图片背景吸取擦除颜色">💧 吸管取色</button>
+          </div>
+
+          <div class="eb-fe-group" id="fige-crop-bar" style="display:none;">
+            <button type="button" class="btn btn-eb" id="fige-apply-crop" style="padding:4px 11px;font-size:12px;" disabled>✓ 确认裁剪</button>
+            <button type="button" class="btn" id="fige-cancel-crop" style="padding:4px 9px;font-size:12px;">重选</button>
+          </div>
+
+          <div class="eb-fe-group" id="fige-color-bar">
+            <span style="font-size:12px;color:var(--text-secondary);">擦除色</span>
+            <input type="color" id="fige-color" class="eb-fe-color-dot" value="#ffffff" />
+            <button type="button" class="btn" id="fige-color-white" style="padding:3px 7px;font-size:11.5px;">纯白</button>
+          </div>
+
+          <div class="eb-fe-group" id="fige-brush-bar" style="display:none;">
+            <span style="font-size:12px;color:var(--text-secondary);">笔刷</span>
+            <input type="range" id="fige-brush-size" min="6" max="60" step="2" value="${brushPx}" style="width:80px;accent-color:var(--eb-primary);" />
+            <strong id="fige-brush-val" style="font-size:11.5px;font-family:var(--font-mono);min-width:32px;">${brushPx}px</strong>
+          </div>
+
+          <div class="eb-fe-group" style="margin-left:auto;">
+            <button type="button" class="btn" id="fige-undo" style="padding:4px 9px;font-size:12px;" disabled>↩ 撤销</button>
+            <button type="button" class="btn" id="fige-reset" style="padding:4px 9px;font-size:12px;">↺ 还原原图</button>
+          </div>
+        </div>
+
+        <div id="fige-stage" style="background:#1e293b;border-radius:12px;padding:16px;min-height:360px;max-height:58vh;overflow:auto;display:flex;justify-content:center;align-items:center;">
+          <canvas id="fige-canvas" class="eb-cursor-crosshair" style="display:block;background:#fff;box-shadow:0 10px 28px rgba(0,0,0,0.45);touch-action:none;"></canvas>
+        </div>
+
+        <div style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <span id="fige-dim" style="font-size:12px;color:var(--text-muted);font-family:var(--font-mono);">加载图片中...</span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" id="fige-cancel">取消</button>
+            <button type="button" class="btn btn-eb" id="fige-save" style="padding:7px 18px;font-size:13px;">💾 保存修图并应用</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+
+    const viewCanvas = backdrop.querySelector('#fige-canvas');
+    const stageEl = backdrop.querySelector('#fige-stage');
+    const dimEl = backdrop.querySelector('#fige-dim');
+    const undoBtn = backdrop.querySelector('#fige-undo');
+    const applyCropBtn = backdrop.querySelector('#fige-apply-crop');
+
+    const closeOverlay = () => {
+      if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    };
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeOverlay(); });
+    backdrop.querySelector('#fige-close').addEventListener('click', closeOverlay);
+    backdrop.querySelector('#fige-cancel').addEventListener('click', closeOverlay);
+
+    function loadDataUrlToWork(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('加载配图失败'));
+        img.onload = () => {
+          workCanvas.width = Math.max(1, img.width);
+          workCanvas.height = Math.max(1, img.height);
+          const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, workCanvas.width, workCanvas.height);
+          ctx.drawImage(img, 0, 0);
+          resolve();
+        };
+        img.src = url;
+      });
+    }
+
+    function pushSnapshot() {
+      undoStack.push(workCanvas.toDataURL('image/png'));
+      if (undoStack.length > 30) undoStack.shift();
+      undoBtn.disabled = undoStack.length <= 1;
+    }
+
+    function renderView() {
+      const w = workCanvas.width;
+      const h = workCanvas.height;
+      if (!w || !h) return;
+      const maxStageW = Math.max(360, (stageEl.clientWidth || 820) - 36);
+      const fitScale = Math.min(1.4, maxStageW / w);
+      const dispW = Math.max(60, Math.round(w * fitScale * zoom));
+      const dispH = Math.max(40, Math.round(h * fitScale * zoom));
+
+      viewCanvas.width = w;
+      viewCanvas.height = h;
+      viewCanvas.style.width = `${dispW}px`;
+      viewCanvas.style.height = `${dispH}px`;
+      backdrop.querySelector('#fige-zlbl').textContent = `${Math.round(zoom * 100)}%`;
+      dimEl.textContent = `当前尺寸：${w} × ${h} px · 可撤销步骤：${Math.max(0, undoStack.length - 1)}`;
+
+      const ctx = viewCanvas.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(workCanvas, 0, 0);
+
+      // 实时预览正在框选的擦除区域
+      if (mode === 'erase-rect' && liveRect && liveRect.w > 0.002 && liveRect.h > 0.002) {
+        const rx = liveRect.x * w;
+        const ry = liveRect.y * h;
+        const rw = liveRect.w * w;
+        const rh = liveRect.h * h;
+        ctx.save();
+        ctx.fillStyle = eraseColor;
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = Math.max(2, w / 320);
+        ctx.setLineDash([8, 5]);
+        ctx.strokeRect(rx, ry, rw, rh);
+        ctx.restore();
+      }
+
+      // 实时预览画笔擦除笔迹
+      if (mode === 'brush' && brushPts && brushPts.length > 0) {
+        const r = Math.max(2, (brushPx / Math.max(1, dispW)) * w);
+        ctx.save();
+        ctx.strokeStyle = eraseColor;
+        ctx.fillStyle = eraseColor;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = r * 2;
+        if (brushPts.length === 1) {
+          ctx.beginPath();
+          ctx.arc(brushPts[0].x * w, brushPts[0].y * h, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(brushPts[0].x * w, brushPts[0].y * h);
+          for (let i = 1; i < brushPts.length; i++) ctx.lineTo(brushPts[i].x * w, brushPts[i].y * h);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 裁剪框与半透明遮罩
+      const activeCrop = mode === 'crop' ? (liveRect || cropRect) : null;
+      if (activeCrop && activeCrop.w > 0.005 && activeCrop.h > 0.005) {
+        const cx = activeCrop.x * w;
+        const cy = activeCrop.y * h;
+        const cw = activeCrop.w * w;
+        const ch = activeCrop.h * h;
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.48)';
+        ctx.fillRect(0, 0, w, cy);
+        ctx.fillRect(0, cy + ch, w, h - (cy + ch));
+        ctx.fillRect(0, cy, cx, ch);
+        ctx.fillRect(cx + cw, cy, w - (cx + cw), ch);
+        ctx.strokeStyle = '#ea580c';
+        ctx.lineWidth = Math.max(2.5, w / 280);
+        ctx.setLineDash([8, 5]);
+        ctx.strokeRect(cx, cy, cw, ch);
+        ctx.restore();
+      }
+      applyCropBtn.disabled = !(mode === 'crop' && cropRect && cropRect.w > 0.01 && cropRect.h > 0.01);
+    }
+
+    function setMode(next) {
+      mode = next;
+      cropRect = null;
+      liveRect = null;
+      brushPts = null;
+      const btnMap = {
+        'erase-rect': '#fige-mode-rect',
+        brush: '#fige-mode-brush',
+        crop: '#fige-mode-crop',
+        eyedropper: '#fige-mode-dropper'
+      };
+      for (const [k, sel] of Object.entries(btnMap)) {
+        backdrop.querySelector(sel).classList.toggle('active', k === next);
+      }
+      backdrop.querySelector('#fige-crop-bar').style.display = next === 'crop' ? '' : 'none';
+      backdrop.querySelector('#fige-brush-bar').style.display = next === 'brush' ? '' : 'none';
+      backdrop.querySelector('#fige-color-bar').style.display = next === 'crop' ? 'none' : '';
+      viewCanvas.classList.toggle('eb-cursor-dropper', next === 'eyedropper');
+      viewCanvas.classList.toggle('eb-cursor-crosshair', next !== 'eyedropper');
+      renderView();
+    }
+
+    function getNormPt(e) {
+      const rect = viewCanvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+        y: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)))
+      };
+    }
+
+    function applyCurrentCrop() {
+      if (!cropRect || cropRect.w < 0.01 || cropRect.h < 0.01) return;
+      const w = workCanvas.width;
+      const h = workCanvas.height;
+      const sx = Math.max(0, Math.floor(cropRect.x * w));
+      const sy = Math.max(0, Math.floor(cropRect.y * h));
+      const sw = Math.max(8, Math.min(w - sx, Math.ceil(cropRect.w * w)));
+      const sh = Math.max(8, Math.min(h - sy, Math.ceil(cropRect.h * h)));
+      const tmp = document.createElement('canvas');
+      tmp.width = sw;
+      tmp.height = sh;
+      tmp.getContext('2d').drawImage(workCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      workCanvas.width = sw;
+      workCanvas.height = sh;
+      workCanvas.getContext('2d').drawImage(tmp, 0, 0);
+      cropRect = null;
+      pushSnapshot();
+      renderView();
+      toastFn(`✓ 已裁剪为 ${sw} × ${sh} px`);
+    }
+
+    viewCanvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      const pt = getNormPt(e);
+      if (mode === 'eyedropper') {
+        const px = Math.min(workCanvas.width - 1, Math.max(0, Math.floor(pt.x * workCanvas.width)));
+        const py = Math.min(workCanvas.height - 1, Math.max(0, Math.floor(pt.y * workCanvas.height)));
+        const data = workCanvas.getContext('2d').getImageData(px, py, 1, 1).data;
+        eraseColor = '#' + [data[0], data[1], data[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+        backdrop.querySelector('#fige-color').value = eraseColor;
+        setMode('erase-rect');
+        toastFn(`✓ 已吸取颜色 ${eraseColor.toUpperCase()}，已切回框选擦除`);
+        return;
+      }
+      if (mode === 'brush') {
+        brushPts = [pt];
+        renderView();
+        return;
+      }
+      dragStart = pt;
+      liveRect = { x: pt.x, y: pt.y, w: 0, h: 0 };
+      renderView();
+    });
+
+    viewCanvas.addEventListener('mousemove', (e) => {
+      const pt = getNormPt(e);
+      if (mode === 'brush' && brushPts) {
+        brushPts.push(pt);
+        renderView();
+      } else if (dragStart) {
+        liveRect = {
+          x: Math.min(dragStart.x, pt.x),
+          y: Math.min(dragStart.y, pt.y),
+          w: Math.abs(pt.x - dragStart.x),
+          h: Math.abs(pt.y - dragStart.y)
+        };
+        renderView();
+      }
+    });
+
+    const finishPointer = () => {
+      const w = workCanvas.width;
+      const h = workCanvas.height;
+      const wctx = workCanvas.getContext('2d');
+      if (mode === 'brush' && brushPts && brushPts.length > 0) {
+        const dispW = parseFloat(viewCanvas.style.width) || w;
+        const r = Math.max(2, (brushPx / Math.max(1, dispW)) * w);
+        wctx.save();
+        wctx.strokeStyle = eraseColor;
+        wctx.fillStyle = eraseColor;
+        wctx.lineCap = 'round';
+        wctx.lineJoin = 'round';
+        wctx.lineWidth = r * 2;
+        if (brushPts.length === 1) {
+          wctx.beginPath();
+          wctx.arc(brushPts[0].x * w, brushPts[0].y * h, r, 0, Math.PI * 2);
+          wctx.fill();
+        } else {
+          wctx.beginPath();
+          wctx.moveTo(brushPts[0].x * w, brushPts[0].y * h);
+          for (let i = 1; i < brushPts.length; i++) wctx.lineTo(brushPts[i].x * w, brushPts[i].y * h);
+          wctx.stroke();
+        }
+        wctx.restore();
+        brushPts = null;
+        pushSnapshot();
+        renderView();
+        return;
+      }
+      if (dragStart && liveRect) {
+        const r = liveRect;
+        dragStart = null;
+        liveRect = null;
+        if (mode === 'erase-rect' && r.w > 0.004 && r.h > 0.004) {
+          wctx.fillStyle = eraseColor;
+          wctx.fillRect(r.x * w, r.y * h, r.w * w, r.h * h);
+          pushSnapshot();
+        } else if (mode === 'crop' && r.w > 0.01 && r.h > 0.01) {
+          cropRect = r;
+        }
+        renderView();
+      }
+    };
+    viewCanvas.addEventListener('mouseup', finishPointer);
+    viewCanvas.addEventListener('mouseleave', () => { if (dragStart || brushPts) finishPointer(); });
+    viewCanvas.addEventListener('dblclick', () => { if (mode === 'crop' && cropRect) applyCurrentCrop(); });
+
+    backdrop.querySelector('#fige-mode-rect').addEventListener('click', () => setMode('erase-rect'));
+    backdrop.querySelector('#fige-mode-brush').addEventListener('click', () => setMode('brush'));
+    backdrop.querySelector('#fige-mode-crop').addEventListener('click', () => setMode('crop'));
+    backdrop.querySelector('#fige-mode-dropper').addEventListener('click', () => setMode('eyedropper'));
+    applyCropBtn.addEventListener('click', applyCurrentCrop);
+    backdrop.querySelector('#fige-cancel-crop').addEventListener('click', () => { cropRect = null; renderView(); });
+
+    backdrop.querySelector('#fige-color').addEventListener('input', (e) => { eraseColor = e.target.value || '#ffffff'; });
+    backdrop.querySelector('#fige-color-white').addEventListener('click', () => {
+      eraseColor = '#ffffff';
+      backdrop.querySelector('#fige-color').value = '#ffffff';
+    });
+    backdrop.querySelector('#fige-brush-size').addEventListener('input', (e) => {
+      brushPx = Number(e.target.value) || 20;
+      backdrop.querySelector('#fige-brush-val').textContent = `${brushPx}px`;
+    });
+
+    backdrop.querySelector('#fige-zout').addEventListener('click', () => { zoom = Math.max(0.4, +(zoom - 0.15).toFixed(2)); renderView(); });
+    backdrop.querySelector('#fige-zin').addEventListener('click', () => { zoom = Math.min(2.5, +(zoom + 0.15).toFixed(2)); renderView(); });
+
+    undoBtn.addEventListener('click', async () => {
+      if (undoStack.length <= 1) return;
+      undoStack.pop();
+      const prevUrl = undoStack[undoStack.length - 1];
+      await loadDataUrlToWork(prevUrl);
+      undoBtn.disabled = undoStack.length <= 1;
+      cropRect = null;
+      renderView();
+    });
+
+    backdrop.querySelector('#fige-reset').addEventListener('click', async () => {
+      await loadDataUrlToWork(initialDataUrl);
+      undoStack.length = 0;
+      pushSnapshot();
+      cropRect = null;
+      renderView();
+    });
+
+    backdrop.querySelector('#fige-save').addEventListener('click', () => {
+      if (mode === 'crop' && cropRect) applyCurrentCrop();
+      const outUrl = workCanvas.toDataURL('image/png');
+      closeOverlay();
+      if (typeof onSave === 'function') onSave(outUrl);
+    });
+
+    loadDataUrlToWork(initialDataUrl).then(() => {
+      pushSnapshot();
+      renderView();
+    }).catch(err => {
+      dimEl.textContent = `加载失败：${err.message}`;
+    });
   }
 
   /** 大模型识图转文字 -> 100% 纯矢量高清 PDF 重排弹窗（对接阿里云百炼 qwen3.8-flash 等视觉大模型） */
@@ -4374,15 +5020,23 @@
       ? `/api/ebooks/books/${item.id}/rebuild-vector`
       : `/api/ebooks/generated/${item.id}/rebuild-vector`;
 
+    const origPdfUrl = kind === 'book'
+      ? `/api/ebooks/books/${item.id}/original-file`
+      : `/api/ebooks/generated/${item.id}/original-file`;
+
     let curPage = Math.max(1, Number(initialPage) || 1);
     let totalPages = Math.max(1, item.page_count || 1);
     let zoom = 1.0;
     let doc = null;
+    let origDoc = null;
+    let origTotalPages = 0;
+    let origPage = curPage;
+    let leftSource = 'current'; // 'current' | 'orig'
     let busy = false;
     let viewMode = 'edit'; // 'edit' | 'preview'
-    let saveMode = 'copy'; // 默认另存为纯矢量副本，防止误覆盖
+    let saveMode = 'overwrite';
     let selectedFontId = '';
-    let baseFontSize = 10.8;
+    let baseFontSize = 13.5;
     let visionCfg = { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.8-flash', hasApiKey: false, apiKey: '' };
 
     const mdByPage = {};
@@ -4462,6 +5116,9 @@
           <input id="vis-pg-in" class="eb-page-jump-input" type="number" min="1" max="${totalPages}" value="${curPage}" />
           <span id="vis-pg-total" style="font-size:12px;color:#cbd5e1;">/ ${totalPages} 页</span>
           <button type="button" class="btn btn-ghost-dark" id="vis-next" style="padding:4px 10px;font-size:12px;">下一页 ▶</button>
+          <button type="button" class="btn" id="vis-del-page" style="padding:4px 10px;font-size:12px;background:rgba(239,68,68,0.18);border:1px solid rgba(248,113,113,0.45);color:#fecaca;" title="从当前 PDF 中直接删除当前页（不影响保留的原稿底页）">🗑️ 删除本页</button>
+          <button type="button" class="btn" id="vis-reflow-pages" style="padding:4px 10px;font-size:12px;background:rgba(59,130,246,0.22);border:1px solid rgba(96,165,250,0.55);color:#dbeafe;font-weight:700;" title="页面智能整理：把后页内容往前移动填补页尾空行，并尽量让同一道题与代码完整显示在同一页内">📐 页面整理</button>
+          <button type="button" class="btn" id="vis-all-transcribe-reflow" style="padding:4px 12px;font-size:12px;background:linear-gradient(135deg,#7c3aed,#2563eb);border:1px solid rgba(167,139,250,0.65);color:#fff;font-weight:700;" title="一键使用视觉大模型依次识别全本所有页面，并自动智能整理分页（整题不拆页、拼接跨页代码），需要配图的位置保留提醒框供后续手动补全">🚀 全本识别并整理</button>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span id="vis-status" style="font-size:12px;color:#fdba74;font-weight:700;">已转写 0 页</span>
@@ -4479,9 +5136,25 @@
         <button type="button" class="btn" id="vis-crop-cancel" style="padding:2px 8px;font-size:11.5px;">退出框选</button>
       </div>
 
+      <div id="vis-pending-figs-bar" style="display:none;background:#fffbeb;border:1px solid #f59e0b;color:#92400e;padding:6px 12px;border-radius:9px;margin-bottom:8px;font-size:12px;align-items:center;gap:6px;flex-wrap:wrap;"></div>
+
       <div class="eb-vision-layout">
-        <div class="eb-ocr-stage" id="vis-stage">
-          <div style="color:#94a3b8;padding:80px 40px;">正在加载原 PDF 页面...</div>
+        <div class="eb-ocr-sidebar" style="background:#1e293b;border-color:#334155;">
+          <div class="eb-ocr-sidebar-head" style="background:#0f172a;border-bottom-color:#334155;color:#e2e8f0;padding:7px 10px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="eb-ocr-mini-btn active" id="vis-src-cur" style="font-weight:700;">📄 当前 PDF</button>
+              <button type="button" class="eb-ocr-mini-btn" id="vis-src-orig" style="font-weight:700;display:none;" title="切换到未替换前的原始扫描底稿，方便随时框选截取流程图或配图">🖼️ 保留原稿（截配图）</button>
+              <button type="button" class="eb-ocr-mini-btn" id="vis-extract-to-right" style="font-weight:700;background:#1e3a8a;border-color:#3b82f6;color:#dbeafe;" title="直接读取左侧当前矢量 PDF 页面的文字复制到右侧编辑器进行二次编辑（无需重新调用大模型）">📥 复制本页到右侧编辑</button>
+            </div>
+            <div id="vis-orig-nav" style="display:none;align-items:center;gap:4px;">
+              <button type="button" class="eb-ocr-mini-btn" id="vis-orig-prev">◀</button>
+              <span id="vis-orig-ind" style="font-size:11.5px;color:#fdba74;font-family:var(--font-mono);font-weight:700;">原稿 1/1</span>
+              <button type="button" class="eb-ocr-mini-btn" id="vis-orig-next">▶</button>
+            </div>
+          </div>
+          <div class="eb-ocr-stage" id="vis-stage" style="flex:1 1 0;height:auto;min-height:0;border-radius:0;">
+            <div style="color:#94a3b8;padding:80px 40px;">正在加载原 PDF 页面...</div>
+          </div>
         </div>
 
         <aside class="eb-ocr-sidebar">
@@ -4491,6 +5164,8 @@
               <button type="button" class="eb-ocr-mini-btn" id="vis-view-preview">👁 预览排版</button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="eb-ocr-mini-btn" id="vis-format-code" title="自动为本页（或选中的）Python 代码段加上方框并按逻辑 4 空格缩进">🐍 代码加框缩进</button>
+              <button type="button" class="eb-ocr-mini-btn" id="vis-box-text" title="在编辑框选中文字后点击，为其加上实线文字框（> ...）">⬜ 文字加框</button>
               <button type="button" class="eb-ocr-mini-btn" id="vis-copy-md">📋 复制文字</button>
               <button type="button" class="eb-ocr-mini-btn danger" id="vis-clear-md">清空本页</button>
             </div>
@@ -4511,20 +5186,20 @@
             <span style="font-weight:700;color:var(--text-secondary);">字号：</span>
             <select id="vis-fontsize-sel" style="padding:4px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;background:#fff;">
               <option value="9.5">紧凑（9.5pt）</option>
-              <option value="10.8" selected>标准（10.8pt·推荐）</option>
+              <option value="10.8">标准（10.8pt）</option>
               <option value="12">偏大（12pt）</option>
-              <option value="13.5">大字版（13.5pt）</option>
+              <option value="13.5" selected>大字版（13.5pt·默认）</option>
             </select>
           </div>
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
             <strong style="color:var(--text-secondary);">保存方式：</strong>
             <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="vis-save-mode" value="copy" checked /> 另存为纯矢量高清副本（推荐）
+              <input type="radio" name="vis-save-mode" value="copy" /> 另存为纯矢量高清副本
             </label>
             <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-              <input type="radio" name="vis-save-mode" value="overwrite" /> 覆盖更新当前 PDF
+              <input type="radio" name="vis-save-mode" value="overwrite" checked /> 覆盖更新当前 PDF
             </label>
-            <input id="vis-copy-title" type="text" value="${esc(item.title)}（大模型纯矢量版）" style="padding:3px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;min-width:220px;" />
+            <input id="vis-copy-title" type="text" value="${esc(item.title)}（大模型纯矢量版）" style="display:none;padding:3px 8px;border-radius:7px;border:1px solid var(--border-subtle);font-size:12px;min-width:220px;" />
           </div>
         </div>
         <button type="button" class="btn btn-eb" id="vis-save-btn" style="padding:9px 18px;font-size:13.5px;" disabled>
@@ -4537,6 +5212,10 @@
       if (doc) {
         try { doc.destroy(); } catch (_) {}
         doc = null;
+      }
+      if (origDoc) {
+        try { origDoc.destroy(); } catch (_) {}
+        origDoc = null;
       }
       closeModal();
     };
@@ -4563,6 +5242,7 @@
     const statusEl = document.getElementById('vis-status');
     const saveBtn = document.getElementById('vis-save-btn');
     const replaceCurBtn = document.getElementById('vis-replace-cur');
+    const delPageBtn = document.getElementById('vis-del-page');
     const pgInputEl = document.getElementById('vis-pg-in');
     const fontSelEl = document.getElementById('vis-font-sel');
 
@@ -4572,6 +5252,7 @@
       statusEl.textContent = `已转写 ${donePages} / ${totalPages} 页${replacedPages.has(curPage) ? ' · 本页已替换✓' : ''}`;
       saveBtn.disabled = donePages === 0 || busy;
       if (replaceCurBtn) replaceCurBtn.disabled = !hasCurText || busy;
+      if (delPageBtn) delPageBtn.disabled = totalPages <= 1 || busy;
     }
 
     function updateCfgBadge() {
@@ -4585,9 +5266,42 @@
     const assetsBarEl = document.getElementById('vis-assets-bar');
     const cropHintEl = document.getElementById('vis-crop-hint');
     const cropBtnEl = document.getElementById('vis-crop-fig');
+    const srcCurBtn = document.getElementById('vis-src-cur');
+    const srcOrigBtn = document.getElementById('vis-src-orig');
+    const origNavEl = document.getElementById('vis-orig-nav');
+    const origIndEl = document.getElementById('vis-orig-ind');
     let leftOvCanvas = null;
     let leftDragRect = null;
     let leftDragStart = null;
+
+    function updateLeftSourceUI() {
+      const hasOrig = Boolean(origDoc);
+      srcOrigBtn.style.display = hasOrig ? '' : 'none';
+      const isOrig = leftSource === 'orig' && hasOrig;
+      srcCurBtn.classList.toggle('active', !isOrig);
+      srcOrigBtn.classList.toggle('active', isOrig);
+      origNavEl.style.display = isOrig ? 'flex' : 'none';
+      if (isOrig) {
+        origPage = Math.max(1, Math.min(origTotalPages, origPage));
+        origIndEl.textContent = `原稿 ${origPage}/${origTotalPages}`;
+      }
+    }
+
+    async function loadOriginalDocIfAvailable() {
+      if (origDoc) return true;
+      try {
+        const probe = await fetch(origPdfUrl, { method: 'HEAD' });
+        if (!probe.ok) return false;
+        const pdfjs = await getPdfJs();
+        origDoc = await pdfjs.getDocument(pdfDocParams(`${origPdfUrl}?v=${Date.now()}`)).promise;
+        origTotalPages = origDoc.numPages || 1;
+        origPage = Math.max(1, Math.min(origTotalPages, curPage));
+        updateLeftSourceUI();
+        return true;
+      } catch {
+        return false;
+      }
+    }
 
     function setCropFigureMode(active) {
       cropFigureMode = Boolean(active);
@@ -4604,8 +5318,160 @@
       leftDragStart = null;
     }
 
+    let dragPayload = null;
+
+    function applyMarkdownText(nextText) {
+      editorEl.value = nextText;
+      mdByPage[curPage] = nextText;
+      if (viewMode === 'preview') renderPreviewPane();
+      renderPendingFiguresBar();
+      updateVisionStatus();
+    }
+
+    function moveOrInsertFigureLine(payload, targetStart, targetEnd, placement) {
+      const lines = String(editorEl.value || '').replace(/\r\n/g, '\n').split('\n');
+      let lineText = '';
+      let srcLine = -1;
+
+      if (payload.kind === 'move-line') {
+        srcLine = payload.lineIdx;
+        if (srcLine < 0 || srcLine >= lines.length) return;
+        if (placement !== 'replace-hint' && srcLine >= targetStart && srcLine <= targetEnd) return;
+        lineText = lines[srcLine];
+        lines.splice(srcLine, 1);
+        if (srcLine < targetStart) targetStart--;
+        if (srcLine < targetEnd) targetEnd--;
+      } else if (payload.kind === 'insert-asset') {
+        lineText = `![配图${payload.idx}|42%](asset:${payload.fid})`;
+      } else {
+        return;
+      }
+
+      if (placement === 'replace-hint') {
+        lines.splice(targetStart, targetEnd - targetStart + 1, lineText);
+      } else if (placement === 'before') {
+        lines.splice(Math.max(0, targetStart), 0, lineText);
+      } else {
+        lines.splice(Math.min(lines.length, targetEnd + 1), 0, lineText);
+      }
+
+      applyMarkdownText(lines.join('\n').replace(/\n{3,}/g, '\n\n'));
+      toastFn('✓ 已更新配图排版位置');
+    }
+
+    function renderPreviewPane() {
+      previewEl.innerHTML = renderSimpleMarkdownHtml(editorEl.value, getPageAssets(curPage));
+
+      const clearDropHints = () => {
+        previewEl.querySelectorAll('.eb-md-block').forEach(el => {
+          el.classList.remove('drop-before', 'drop-after', 'drop-replace');
+        });
+      };
+
+      const blocks = Array.from(previewEl.querySelectorAll('.eb-md-block'));
+
+      // 绑定图片块拖拽
+      previewEl.querySelectorAll('.eb-md-img-block[draggable="true"]').forEach(imgBlk => {
+        imgBlk.addEventListener('dragstart', (e) => {
+          dragPayload = { kind: 'move-line', lineIdx: Number(imgBlk.dataset.imgLine) };
+          imgBlk.classList.add('is-dragging');
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', 'move-figure');
+          }
+        });
+        imgBlk.addEventListener('dragend', () => {
+          imgBlk.classList.remove('is-dragging');
+          dragPayload = null;
+          clearDropHints();
+        });
+      });
+
+      // 绑定预览中配图的「裁剪/擦除」按钮
+      previewEl.querySelectorAll('[data-md-edit-fig]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const fid = btn.dataset.mdEditFig;
+          const url = getPageAssets(curPage)[fid];
+          if (!url) return;
+          openFigureEditOverlay(url, fid, (editedUrl) => {
+            getPageAssets(curPage)[fid] = editedUrl;
+            renderAssetsBar();
+            renderPreviewPane();
+            toastFn('✓ 配图裁剪/擦除已生效');
+          });
+        });
+      });
+
+      // 绑定上下微调按钮
+      previewEl.querySelectorAll('[data-md-move]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const dir = btn.dataset.mdMove;
+          const lineIdx = Number(btn.dataset.line);
+          const curIdx = blocks.findIndex(b => Number(b.dataset.lineStart) === lineIdx);
+          if (curIdx < 0) return;
+          const neighborIdx = dir === 'up' ? curIdx - 1 : curIdx + 1;
+          if (neighborIdx < 0 || neighborIdx >= blocks.length) {
+            toastFn(dir === 'up' ? '已经在页面最顶部了' : '已经在页面最底部了');
+            return;
+          }
+          const nb = blocks[neighborIdx];
+          const nbStart = Number(nb.dataset.lineStart);
+          const nbEnd = Number(nb.dataset.lineEnd);
+          const placement = nb.dataset.blockType === 'hint' ? 'replace-hint' : (dir === 'up' ? 'before' : 'after');
+          moveOrInsertFigureLine({ kind: 'move-line', lineIdx }, nbStart, nbEnd, placement);
+        });
+      });
+
+      // 所有段落/表格/代码块/提示块作为投放目标
+      blocks.forEach(blk => {
+        blk.addEventListener('dragover', (e) => {
+          if (!dragPayload) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = dragPayload.kind === 'insert-asset' ? 'copy' : 'move';
+          clearDropHints();
+          if (blk.dataset.blockType === 'hint') {
+            blk.classList.add('drop-replace');
+          } else {
+            const rect = blk.getBoundingClientRect();
+            const isTopHalf = (e.clientY - rect.top) < rect.height / 2;
+            blk.classList.add(isTopHalf ? 'drop-before' : 'drop-after');
+          }
+        });
+        blk.addEventListener('dragleave', () => {
+          blk.classList.remove('drop-before', 'drop-after', 'drop-replace');
+        });
+        blk.addEventListener('drop', (e) => {
+          if (!dragPayload) return;
+          e.preventDefault();
+          const tStart = Number(blk.dataset.lineStart);
+          const tEnd = Number(blk.dataset.lineEnd);
+          let placement = 'after';
+          if (blk.dataset.blockType === 'hint') {
+            placement = 'replace-hint';
+          } else {
+            const rect = blk.getBoundingClientRect();
+            placement = (e.clientY - rect.top) < rect.height / 2 ? 'before' : 'after';
+          }
+          const payload = dragPayload;
+          dragPayload = null;
+          clearDropHints();
+          moveOrInsertFigureLine(payload, tStart, tEnd, placement);
+        });
+      });
+    }
+
     function insertTagAtCursor(tagText) {
       const curVal = editorEl.value || '';
+      // 若处于「预览排版」且存在大模型标记的 <!-- 配图位置... --> 占位提示，优先原地替换它
+      if (viewMode === 'preview') {
+        const hintRe = /^<!--[\s\S]*?-->/m;
+        if (hintRe.test(curVal)) {
+          applyMarkdownText(curVal.replace(hintRe, tagText));
+          return;
+        }
+      }
       const start = Number.isFinite(editorEl.selectionStart) ? editorEl.selectionStart : curVal.length;
       const end = Number.isFinite(editorEl.selectionEnd) ? editorEl.selectionEnd : start;
       const prefix = start > 0 && curVal[start - 1] !== '\n' ? '\n' : '';
@@ -4614,23 +5480,25 @@
       editorEl.value = nextVal;
       mdByPage[curPage] = nextVal;
       const newPos = start + prefix.length + tagText.length + suffix.length;
-      editorEl.focus();
-      try { editorEl.setSelectionRange(newPos, newPos); } catch (_) {}
-      if (viewMode === 'preview') {
-        previewEl.innerHTML = renderSimpleMarkdownHtml(nextVal, getPageAssets(curPage));
+      if (viewMode === 'edit') {
+        editorEl.focus();
+        try { editorEl.setSelectionRange(newPos, newPos); } catch (_) {}
+      } else {
+        renderPreviewPane();
       }
       updateVisionStatus();
     }
 
-    function addFigureDataUrl(dataUrl, labelPrefix = '配图') {
+    function addFigureDataUrl(dataUrl, labelPrefix = '配图', widthPct = 42) {
       figureSeq++;
       const figId = `fig_${curPage}_${figureSeq}`;
       const pageAssets = getPageAssets(curPage);
       pageAssets[figId] = dataUrl;
       const count = Object.keys(pageAssets).length;
-      insertTagAtCursor(`![${labelPrefix}${count}|65%](asset:${figId})`);
+      const safePct = Math.max(20, Math.min(85, Math.round(Number(widthPct) || 42)));
+      insertTagAtCursor(`![${labelPrefix}${count}|${safePct}%](asset:${figId})`);
       renderAssetsBar();
-      toastFn(`✓ 已插入配图（${figId}），可在上方配图条调节显示宽度或切到「👁 预览排版」查看效果`);
+      toastFn(`✓ 已插入配图（宽度 ${safePct}%），可在上方配图条点「小/中/大」调节大小`);
     }
 
     function convertBlobToPngDataUrl(blob) {
@@ -4659,8 +5527,10 @@
     }
 
     async function cropFigureFromCurrentPage(region) {
-      if (!doc) return;
-      const page = await doc.getPage(curPage);
+      const activeDoc = (leftSource === 'orig' && origDoc) ? origDoc : doc;
+      const activePg = (leftSource === 'orig' && origDoc) ? origPage : curPage;
+      if (!activeDoc) return;
+      const page = await activeDoc.getPage(activePg);
       const baseVp = page.getViewport({ scale: 1 });
       const scale = Math.min(4.0, Math.max(2.6, 2200 / Math.max(1, baseVp.width)));
       const vp = page.getViewport({ scale });
@@ -4708,20 +5578,46 @@
       assetsBarEl.style.display = 'flex';
       assetsBarEl.innerHTML = `<span style="font-size:11.5px;font-weight:800;color:#9a3412;flex-shrink:0;">本页配图 (${entries.length})：</span>` +
         entries.map(([fid, url], idx) => `
-          <div class="eb-vis-asset-chip">
-            <img src="${url}" alt="${esc(fid)}" />
+          <div class="eb-vis-asset-chip" draggable="true" data-chip-fid="${esc(fid)}" data-chip-idx="${idx + 1}" title="可按住直接拖入下方「预览排版」的任意段落位置">
+            <img src="${url}" alt="${esc(fid)}" draggable="false" />
             <div style="display:flex;flex-direction:column;gap:3px;">
-              <span style="font-size:11px;font-weight:700;color:#7c2d12;">配图${idx + 1}</span>
+              <span style="font-size:11px;font-weight:700;color:#7c2d12;">⠿ 配图${idx + 1}</span>
               <div style="display:flex;gap:3px;">
-                <button type="button" class="eb-ocr-mini-btn" data-fig-w="45" data-fid="${esc(fid)}" title="宽度 45%">小</button>
-                <button type="button" class="eb-ocr-mini-btn" data-fig-w="65" data-fid="${esc(fid)}" title="宽度 65%">中</button>
-                <button type="button" class="eb-ocr-mini-btn" data-fig-w="90" data-fid="${esc(fid)}" title="宽度 90%">大</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-edit="${esc(fid)}" data-fidx="${idx + 1}" title="裁剪或擦除该配图中的多余文字/白边">修图</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-w="32" data-fid="${esc(fid)}" title="宽度 32%（紧凑小图）">小</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-w="45" data-fid="${esc(fid)}" title="宽度 45%（流程图适中）">中</button>
+                <button type="button" class="eb-ocr-mini-btn" data-fig-w="82" data-fid="${esc(fid)}" title="宽度 82%（横向宽图/四栏代码图）">宽</button>
                 <button type="button" class="eb-ocr-mini-btn" data-fig-ins="${esc(fid)}" data-fidx="${idx + 1}" title="在当前光标处重新插入">插</button>
                 <button type="button" class="eb-ocr-mini-btn danger" data-fig-del="${esc(fid)}" title="移除配图">删</button>
               </div>
             </div>
           </div>
         `).join('');
+
+      assetsBarEl.querySelectorAll('.eb-vis-asset-chip[draggable="true"]').forEach(chip => {
+        chip.addEventListener('dragstart', (e) => {
+          dragPayload = { kind: 'insert-asset', fid: chip.dataset.chipFid, idx: Number(chip.dataset.chipIdx) || 1 };
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'copy';
+            e.dataTransfer.setData('text/plain', 'insert-figure');
+          }
+        });
+        chip.addEventListener('dragend', () => { dragPayload = null; });
+      });
+
+      assetsBarEl.querySelectorAll('[data-fig-edit]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const fid = btn.dataset.figEdit;
+          const url = getPageAssets(curPage)[fid];
+          if (!url) return;
+          openFigureEditOverlay(url, `配图${btn.dataset.fidx || ''}`, (editedUrl) => {
+            getPageAssets(curPage)[fid] = editedUrl;
+            renderAssetsBar();
+            if (viewMode === 'preview') renderPreviewPane();
+            toastFn('✓ 配图裁剪/擦除已生效');
+          });
+        });
+      });
 
       assetsBarEl.querySelectorAll('[data-fig-w]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -4731,16 +5627,14 @@
           const re = new RegExp(`!\\[([^\\]|]*?)(?:\\|\\d{1,3}%?)?\\]\\(asset:${escFid}\\)`, 'g');
           const curTxt = editorEl.value || '';
           const nextTxt = curTxt.replace(re, (_, alt) => `![${alt || '配图'}|${pct}%](asset:${fid})`);
-          editorEl.value = nextTxt;
-          mdByPage[curPage] = nextTxt;
-          if (viewMode === 'preview') previewEl.innerHTML = renderSimpleMarkdownHtml(nextTxt, getPageAssets(curPage));
+          applyMarkdownText(nextTxt);
           toastFn(`✓ 已调整配图宽度为 ${pct}%`);
         });
       });
 
       assetsBarEl.querySelectorAll('[data-fig-ins]').forEach(btn => {
         btn.addEventListener('click', () => {
-          insertTagAtCursor(`![配图${btn.dataset.fidx}|65%](asset:${btn.dataset.figIns})`);
+          insertTagAtCursor(`![配图${btn.dataset.fidx}|42%](asset:${btn.dataset.figIns})`);
         });
       });
 
@@ -4751,11 +5645,77 @@
           const escFid = fid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const re = new RegExp(`^.*!\\[[^\\]]*\\]\\(asset:${escFid}\\).*\\n?`, 'gm');
           const nextTxt = (editorEl.value || '').replace(re, '');
-          editorEl.value = nextTxt;
-          mdByPage[curPage] = nextTxt;
           renderAssetsBar();
-          if (viewMode === 'preview') previewEl.innerHTML = renderSimpleMarkdownHtml(nextTxt, getPageAssets(curPage));
-          updateVisionStatus();
+          applyMarkdownText(nextTxt);
+        });
+      });
+    }
+
+    function collectPendingFigures() {
+      const list = [];
+      const pages = Object.keys(mdByPage).map(Number).filter(n => Number.isFinite(n) && n >= 1).sort((a, b) => a - b);
+      for (const pn of pages) {
+        const md = String(mdByPage[pn] || '');
+        const matches = md.matchAll(/<!--([\s\S]*?)-->/g);
+        let idxOnPage = 0;
+        for (const m of matches) {
+          const inner = String(m[1] || '').trim();
+          if (/(?:配图|流程图|示意图|插图|图形|图片)/.test(inner)) {
+            idxOnPage++;
+            const om = inner.match(/原稿第\s*(\d+)\s*页/);
+            list.push({
+              pageNum: pn,
+              sourcePage: om ? Number(om[1]) : 0,
+              idxOnPage,
+              hint: inner
+            });
+          }
+        }
+      }
+      return list;
+    }
+
+    function renderPendingFiguresBar() {
+      const bar = document.getElementById('vis-pending-figs-bar');
+      if (!bar) return;
+      const pending = collectPendingFigures();
+      if (!pending.length) {
+        bar.style.display = 'none';
+        bar.innerHTML = '';
+        return;
+      }
+      bar.style.display = 'flex';
+      const chips = pending.map((pf, idx) => {
+        const origLbl = pf.sourcePage > 0 ? `（原稿第 ${pf.sourcePage} 页）` : '';
+        return `<button type="button" class="eb-ocr-mini-btn" data-jump-fig-pg="${pf.pageNum}" data-jump-orig-pg="${pf.sourcePage}" style="background:#fff;border-color:#f59e0b;color:#92400e;font-weight:700;" title="点击跳转到第 ${pf.pageNum} 页并在左侧打开原稿对应页，方便框选补全配图">📍 第 ${pf.pageNum} 页${origLbl}</button>`;
+      }).join('');
+      bar.innerHTML = `
+        <span style="font-weight:800;flex-shrink:0;">🖼️ 待手动补全配图（${pending.length} 处）：</span>
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1;">${chips}</div>
+        <span style="font-size:11.5px;color:#b45309;">点页码切到对应页并框选补图，补完点「✅ 替换本页」即可</span>
+      `;
+      bar.querySelectorAll('[data-jump-fig-pg]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          if (busy) return;
+          const targetPg = Math.max(1, Math.min(totalPages, Number(btn.dataset.jumpFigPg) || curPage));
+          const targetOrigPg = Number(btn.dataset.jumpOrigPg) || 0;
+          curPage = targetPg;
+          if (origDoc && targetOrigPg >= 1 && targetOrigPg <= origTotalPages) {
+            leftSource = 'orig';
+            origPage = targetOrigPg;
+          } else if (origDoc) {
+            leftSource = 'orig';
+            origPage = Math.max(1, Math.min(origTotalPages, targetPg));
+          }
+          // 切换到预览模式让用户直观看到待补配图位置，并开启框选模式方便立刻截配图
+          viewMode = 'preview';
+          document.getElementById('vis-view-preview').classList.add('active');
+          document.getElementById('vis-view-edit').classList.remove('active');
+          editorEl.style.display = 'none';
+          previewEl.style.display = '';
+          await renderLeftPage();
+          setCropFigureMode(true);
+          toastFn(`已定位到第 ${targetPg} 页${targetOrigPg ? `（左侧已切至原稿第 ${targetOrigPg} 页）` : ''}，请直接框选流程图补图，补完点击「✅ 替换本页」`);
         });
       });
     }
@@ -4764,13 +5724,16 @@
       editorEl.value = mdByPage[curPage] || '';
       renderAssetsBar();
       if (viewMode === 'preview') {
-        previewEl.innerHTML = renderSimpleMarkdownHtml(editorEl.value, getPageAssets(curPage));
+        renderPreviewPane();
       }
+      renderPendingFiguresBar();
       updateVisionStatus();
     }
 
-    async function renderPageForVision(pageNum) {
-      const page = await doc.getPage(pageNum);
+    async function renderPageForVision(pageNum, useOrig = false) {
+      const targetDoc = (useOrig && origDoc) ? origDoc : doc;
+      const safePg = Math.max(1, Math.min(targetDoc.numPages || 1, pageNum));
+      const page = await targetDoc.getPage(safePg);
       const baseVp = page.getViewport({ scale: 1 });
       const scale = Math.min(2.6, Math.max(1.6, 1650 / Math.max(1, baseVp.width)));
       const vp = page.getViewport({ scale });
@@ -4794,11 +5757,15 @@
     }
 
     async function renderLeftPage() {
-      if (!doc) return;
+      const useOrig = leftSource === 'orig' && Boolean(origDoc);
+      const activeDoc = useOrig ? origDoc : doc;
+      if (!activeDoc) return;
       document.getElementById('vis-zlbl').textContent = `${Math.round(zoom * 100)}%`;
       pgInputEl.value = String(curPage);
       document.getElementById('vis-pg-total').textContent = `/ ${totalPages} 页`;
-      const page = await doc.getPage(curPage);
+      updateLeftSourceUI();
+      const activePg = useOrig ? Math.max(1, Math.min(origTotalPages, origPage)) : curPage;
+      const page = await activeDoc.getPage(activePg);
       const baseVp = page.getViewport({ scale: 1 });
       const stageW = Math.max(380, stageEl.clientWidth - 28);
       const scale = (Math.min(620, stageW) * zoom) / Math.max(1, baseVp.width);
@@ -4883,7 +5850,11 @@
           try {
             toastFn('正在高清裁剪并去底灰处理配图...');
             const cleanDataUrl = await cropFigureFromCurrentPage(region);
-            addFigureDataUrl(cleanDataUrl, '流程图');
+            // 按原稿中实际框选宽度占比与宽高比自动计算教材自然尺寸（竖/方流程图紧凑，横向宽图保持清晰宽度）
+            const cropAspect = (region.w * baseVp.width) / Math.max(1, region.h * baseVp.height);
+            const maxNaturalPct = cropAspect >= 2.2 ? 90 : (cropAspect >= 1.6 ? 74 : 52);
+            const naturalPct = Math.max(24, Math.min(maxNaturalPct, Math.round((region.w / 0.83) * 100)));
+            addFigureDataUrl(cleanDataUrl, '流程图', naturalPct);
             setCropFigureMode(false);
           } catch (err) {
             toastFn(`截取配图失败：${err.message}`);
@@ -4941,15 +5912,1103 @@
       }
     });
 
-    // 翻页与缩放
+    // 翻页、原稿底页切换与缩放
+    srcCurBtn.addEventListener('click', () => {
+      if (leftSource !== 'current') { leftSource = 'current'; renderLeftPage(); }
+    });
+    srcOrigBtn.addEventListener('click', () => {
+      if (origDoc && leftSource !== 'orig') { leftSource = 'orig'; renderLeftPage(); }
+    });
+    // 公共辅助：从 PDF 指定页面提取矢量文字层 + 表格/代码框 + 内嵌配图，供「复制本页」与「页面整理」共用
+    async function extractVectorPageContent(activeDoc, activePg, targetAssetPage = activePg) {
+      const pdfjs = await getPdfJs();
+      const page = await activeDoc.getPage(activePg);
+      const baseVp = page.getViewport({ scale: 1 });
+      const pageW = Math.max(1, baseVp.width);
+      const pageH = Math.max(1, baseVp.height);
+
+        const [tc, ops] = await Promise.all([
+          page.getTextContent(),
+          page.getOperatorList()
+        ]);
+
+        const rawItems = (tc.items || [])
+          .filter(it => it && typeof it.str === 'string' && it.str.length > 0 && Array.isArray(it.transform))
+          .map(it => ({
+            str: it.str,
+            x: Number(it.transform[4]) || 0,
+            y: Number(it.transform[5]) || 0,
+            w: Number(it.width) || 0,
+            h: Math.max(6, Math.abs(Number(it.transform[3]) || Number(it.height) || 12))
+          }));
+
+        // 1) 提取页面内嵌的所有文章配图及其 PDF 坐标（自动过滤全页扫描底图与极小杂点）
+        const mulM = (m1, m2) => [
+          m1[0] * m2[0] + m1[2] * m2[1],
+          m1[1] * m2[0] + m1[3] * m2[1],
+          m1[0] * m2[2] + m1[2] * m2[3],
+          m1[1] * m2[2] + m1[3] * m2[3],
+          m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+          m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+        ];
+        const applyPt = (m, px, py) => [m[0] * px + m[2] * py + m[4], m[1] * px + m[3] * py + m[5]];
+        const ctmStack = [];
+        let ctm = [1, 0, 0, 1, 0, 0];
+        const rawImgs = [];
+        const strokedRects = [];
+
+        for (let i = 0; i < ops.fnArray.length; i++) {
+          const fn = ops.fnArray[i];
+          const args = ops.argsArray[i];
+          if (fn === pdfjs.OPS.save) {
+            ctmStack.push([...ctm]);
+          } else if (fn === pdfjs.OPS.restore) {
+            ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+          } else if (fn === pdfjs.OPS.transform && Array.isArray(args) && args.length >= 6) {
+            ctm = mulM(ctm, args);
+          } else if (fn === pdfjs.OPS.constructPath && Array.isArray(args) && args.length >= 3) {
+            const paintOp = args[0];
+            const bbox = args[2];
+            if ((paintOp === pdfjs.OPS.stroke || paintOp === pdfjs.OPS.fillStroke || paintOp === pdfjs.OPS.eoFillStroke) && bbox && bbox.length >= 4) {
+              const p1 = applyPt(ctm, bbox[0], bbox[1]);
+              const p2 = applyPt(ctm, bbox[2], bbox[3]);
+              const rx0 = Math.min(p1[0], p2[0]);
+              const rx1 = Math.max(p1[0], p2[0]);
+              const ry0 = Math.min(p1[1], p2[1]);
+              const ry1 = Math.max(p1[1], p2[1]);
+              const rw = rx1 - rx0;
+              const rh = ry1 - ry0;
+              if (rw >= 16 && rh >= 12 && !(rw > pageW * 0.96 && rh > pageH * 0.96)) {
+                strokedRects.push({ x0: rx0, y0: ry0, x1: rx1, y1: ry1, w: rw, h: rh, paintOp });
+              }
+            }
+          } else if (fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject) {
+            const pts = [
+              applyPt(ctm, 0, 0),
+              applyPt(ctm, 1, 0),
+              applyPt(ctm, 0, 1),
+              applyPt(ctm, 1, 1)
+            ];
+            const xs = pts.map(p => p[0]);
+            const ys = pts.map(p => p[1]);
+            const x0 = Math.min(...xs);
+            const x1 = Math.max(...xs);
+            const y0 = Math.min(...ys);
+            const y1 = Math.max(...ys);
+            const iw = x1 - x0;
+            const ih = y1 - y0;
+            // 跳过极小图标/装饰点或整页扫描底图
+            if (iw < 18 || ih < 18) continue;
+            if (iw > pageW * 0.94 && ih > pageH * 0.92) continue;
+            rawImgs.push({
+              isInline: fn === pdfjs.OPS.paintInlineImageXObject,
+              imgArg: args?.[0],
+              x0, y0, x1, y1, iw, ih,
+              yMid: (y0 + y1) / 2
+            });
+          }
+        }
+
+        if (!rawItems.length && !rawImgs.length) {
+          return { emptyScan: true, markdown: '', assets: {}, structuredCount: 0, figCount: 0 };
+        }
+
+        // 将 pdfjs 图像对象转为无损 PNG DataURL
+        const pdfImgObjToDataUrl = (imgObj) => {
+          if (!imgObj) return '';
+          if (imgObj.bitmap) {
+            const c = document.createElement('canvas');
+            c.width = imgObj.bitmap.width || imgObj.width || 1;
+            c.height = imgObj.bitmap.height || imgObj.height || 1;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, c.width, c.height);
+            ctx.drawImage(imgObj.bitmap, 0, 0);
+            return c.toDataURL('image/png');
+          }
+          if (imgObj.data && imgObj.width > 0 && imgObj.height > 0) {
+            const w = imgObj.width;
+            const h = imgObj.height;
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const ctx = c.getContext('2d');
+            const out = ctx.createImageData(w, h);
+            const dst = out.data;
+            const src = imgObj.data;
+            const pxCount = w * h;
+            if (src.length === pxCount * 4) {
+              dst.set(src);
+            } else if (src.length === pxCount * 3) {
+              for (let s = 0, d = 0; d < dst.length; s += 3, d += 4) {
+                dst[d] = src[s];
+                dst[d + 1] = src[s + 1];
+                dst[d + 2] = src[s + 2];
+                dst[d + 3] = 255;
+              }
+            } else if (src.length >= Math.ceil(pxCount / 8) && imgObj.kind === 1) {
+              // 1bpp 黑白掩码图
+              const rowBytes = Math.ceil(w / 8);
+              for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                  const byte = src[y * rowBytes + (x >> 3)];
+                  const bit = (byte >> (7 - (x & 7))) & 1;
+                  const val = bit ? 255 : 0;
+                  const idx = (y * w + x) * 4;
+                  dst[idx] = dst[idx + 1] = dst[idx + 2] = val;
+                  dst[idx + 3] = 255;
+                }
+              }
+            } else {
+              return '';
+            }
+            ctx.putImageData(out, 0, 0);
+            return c.toDataURL('image/png');
+          }
+          return '';
+        };
+
+        const getObjSafe = (name) => new Promise((resolve) => {
+          if (!name) return resolve(null);
+          try {
+            if (page.objs.has(name)) return resolve(page.objs.get(name));
+            if (page.commonObjs && page.commonObjs.has(name)) return resolve(page.commonObjs.get(name));
+            const timer = setTimeout(() => resolve(null), 600);
+            page.objs.get(name, (obj) => { clearTimeout(timer); resolve(obj || null); });
+          } catch {
+            resolve(null);
+          }
+        });
+
+        let fallbackRenderCanvas = null;
+        const cropFromFallbackRender = async (ri) => {
+          if (!fallbackRenderCanvas) {
+            const sc = Math.min(3.2, Math.max(2.2, 1800 / pageW));
+            const vp = page.getViewport({ scale: sc });
+            fallbackRenderCanvas = document.createElement('canvas');
+            fallbackRenderCanvas.width = Math.floor(vp.width);
+            fallbackRenderCanvas.height = Math.floor(vp.height);
+            const fctx = fallbackRenderCanvas.getContext('2d');
+            fctx.fillStyle = '#ffffff';
+            fctx.fillRect(0, 0, fallbackRenderCanvas.width, fallbackRenderCanvas.height);
+            await page.render({ canvasContext: fctx, viewport: vp }).promise;
+          }
+          const fw = fallbackRenderCanvas.width;
+          const fh = fallbackRenderCanvas.height;
+          const sx = Math.max(0, Math.floor((ri.x0 / pageW) * fw));
+          const sy = Math.max(0, Math.floor(((pageH - ri.y1) / pageH) * fh));
+          const sw = Math.max(12, Math.min(fw - sx, Math.ceil((ri.iw / pageW) * fw)));
+          const sh = Math.max(12, Math.min(fh - sy, Math.ceil((ri.ih / pageH) * fh)));
+          const c = document.createElement('canvas');
+          c.width = sw;
+          c.height = sh;
+          c.getContext('2d').drawImage(fallbackRenderCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+          return c.toDataURL('image/png');
+        };
+
+        // 解析全部配图并收集到本地配图字典
+        const contentW = pageW * 0.83;
+        const extractedAssets = {};
+        const extractedFigs = [];
+        for (const ri of rawImgs) {
+          let dataUrl = '';
+          if (ri.isInline && ri.imgArg) {
+            dataUrl = pdfImgObjToDataUrl(ri.imgArg);
+          } else if (typeof ri.imgArg === 'string') {
+            const obj = await getObjSafe(ri.imgArg);
+            dataUrl = pdfImgObjToDataUrl(obj);
+          }
+          if (!dataUrl) {
+            dataUrl = await cropFromFallbackRender(ri);
+          }
+          if (!dataUrl) continue;
+          figureSeq++;
+          const figId = `fig_${targetAssetPage}_${figureSeq}`;
+          extractedAssets[figId] = dataUrl;
+          const imgAspect = ri.iw / Math.max(1, ri.ih);
+          const maxCapPct = imgAspect >= 2.2 ? 90 : (imgAspect >= 1.6 ? 74 : 52);
+          const widthPct = Math.max(24, Math.min(maxCapPct, Math.round((ri.iw / contentW) * 100)));
+          extractedFigs.push({ kind: 'image', y: ri.yMid, figId, widthPct });
+        }
+
+        // 2) 从 PDF 矢量边框矩形中还原表格（Markdown 表格）与代码块（```python ... ```）
+        const consumedTextIdx = new Set();
+        const joinItemsToLines = (itemsArr) => {
+          if (!itemsArr.length) return [];
+          const sorted = [...itemsArr].sort((a, b) => {
+            const tol = Math.min(a.h, b.h) * 0.45;
+            if (Math.abs(a.y - b.y) > tol) return b.y - a.y;
+            return a.x - b.x;
+          });
+          const grouped = [];
+          for (const it of sorted) {
+            const last = grouped[grouped.length - 1];
+            if (last && Math.abs(last.y - it.y) <= Math.max(last.h, it.h) * 0.48) {
+              last.items.push(it);
+            } else {
+              grouped.push({ y: it.y, h: it.h, items: [it] });
+            }
+          }
+          return grouped.map(ln => {
+            ln.items.sort((a, b) => a.x - b.x);
+            let txt = '';
+            let prevEnd = null;
+            for (const seg of ln.items) {
+              if (prevEnd !== null) {
+                const gap = seg.x - prevEnd;
+                if (gap > seg.h * 1.4) txt += '    ';
+                else if (gap > seg.h * 0.28 && !txt.endsWith(' ') && !seg.str.startsWith(' ')) txt += ' ';
+              }
+              txt += seg.str;
+              prevEnd = seg.x + seg.w;
+            }
+            return { y: ln.y, h: ln.h, minX: ln.items[0].x, text: txt.trimEnd() };
+          }).filter(l => l.text.trim().length > 0);
+        };
+
+        // 连通分组：相邻/接触（4pt 以内）的描边矩形归为同一表格，孤立大矩形视为代码块
+        const visitedRect = new Array(strokedRects.length).fill(false);
+        const rectTouches = (a, b) =>
+          a.x0 <= b.x1 + 4 && a.x1 >= b.x0 - 4 && a.y0 <= b.y1 + 4 && a.y1 >= b.y0 - 4;
+        const rectGroups = [];
+        for (let i = 0; i < strokedRects.length; i++) {
+          if (visitedRect[i]) continue;
+          const grp = [strokedRects[i]];
+          visitedRect[i] = true;
+          for (let q = 0; q < grp.length; q++) {
+            for (let j = 0; j < strokedRects.length; j++) {
+              if (!visitedRect[j] && rectTouches(grp[q], strokedRects[j])) {
+                visitedRect[j] = true;
+                grp.push(strokedRects[j]);
+              }
+            }
+          }
+          rectGroups.push(grp);
+        }
+
+        const structuredEntries = [];
+        for (const grp of rectGroups) {
+          if (grp.length >= 2) {
+            // 多单元格表格：按行（y0 容差 3pt）分组，每行按 x0 从左到右排列
+            const rowBuckets = [];
+            const sortedCells = [...grp].sort((a, b) => (Math.abs(a.y0 - b.y0) > 3 ? b.y0 - a.y0 : a.x0 - b.x0));
+            for (const cell of sortedCells) {
+              const bucket = rowBuckets.find(rb => Math.abs(rb.y0 - cell.y0) <= 3);
+              if (bucket) bucket.cells.push(cell);
+              else rowBuckets.push({ y0: cell.y0, y1: cell.y1, cells: [cell] });
+            }
+            rowBuckets.sort((a, b) => b.y1 - a.y1);
+            const maxCols = Math.max(1, ...rowBuckets.map(r => r.cells.length));
+            const mdRows = rowBuckets.map(rb => {
+              rb.cells.sort((a, b) => a.x0 - b.x0);
+              const vals = rb.cells.map(cell => {
+                const inside = [];
+                for (let ti = 0; ti < rawItems.length; ti++) {
+                  if (consumedTextIdx.has(ti)) continue;
+                  const it = rawItems[ti];
+                  const cx = it.x + it.w * 0.5;
+                  const cy = it.y + it.h * 0.3;
+                  if (cx >= cell.x0 - 2 && cx <= cell.x1 + 2 && cy >= cell.y0 - 2 && cy <= cell.y1 + 2) {
+                    inside.push(it);
+                    consumedTextIdx.add(ti);
+                  }
+                }
+                const cellLines = joinItemsToLines(inside).map(l => l.text.trim().replace(/\|/g, '\\|'));
+                return cellLines.join('<br>');
+              });
+              while (vals.length < maxCols) vals.push('');
+              return `| ${vals.join(' | ')} |`;
+            });
+            if (mdRows.length >= 1) {
+              const sep = `| ${Array(maxCols).fill('---').join(' | ')} |`;
+              const tableMd = mdRows.length === 1
+                ? `${mdRows[0]}\n${sep}`
+                : `${mdRows[0]}\n${sep}\n${mdRows.slice(1).join('\n')}`;
+              const topY = Math.max(...grp.map(c => c.y1));
+              structuredEntries.push({ kind: 'block', y: topY, text: `\n${tableMd}\n` });
+            }
+          } else if (grp.length === 1) {
+            // 独立单框：区分「中文说明文字框（> ...）」与「Python 代码框（```python）」；若为空白小长方形则视为行内填空框 [[BLANK]]
+            const box = grp[0];
+            if (box.w >= pageW * 0.25 && box.h >= 18) {
+              const inside = [];
+              const insideIdxs = [];
+              for (let ti = 0; ti < rawItems.length; ti++) {
+                if (consumedTextIdx.has(ti)) continue;
+                const it = rawItems[ti];
+                const cx = it.x + it.w * 0.5;
+                const cy = it.y + it.h * 0.3;
+                if (cx >= box.x0 - 2 && cx <= box.x1 + 2 && cy >= box.y0 - 2 && cy <= box.y1 + 2) {
+                  inside.push(it);
+                  insideIdxs.push(ti);
+                }
+              }
+              if (inside.length > 0) {
+                insideIdxs.forEach(idx => consumedTextIdx.add(idx));
+                const boxLines = joinItemsToLines(inside);
+                const fullBoxText = boxLines.map(l => l.text).join('');
+                const cjkCount = (fullBoxText.match(/[\u4e00-\u9fff]/g) || []).length;
+                const isChineseProseBox = cjkCount >= 6 && !/^(?:def |for |while |if |elif |else:|import )/m.test(boxLines.map(l => l.text.trim()).join('\n'));
+                if (isChineseProseBox) {
+                  structuredEntries.push({
+                    kind: 'block',
+                    y: box.y1,
+                    text: `\n${boxLines.map(l => `> ${l.text.trim()}`).join('\n')}\n`
+                  });
+                } else {
+                  const baseX = Math.min(...boxLines.map(l => l.minX));
+                  const avgH = boxLines.reduce((acc, l) => acc + l.h, 0) / Math.max(1, boxLines.length);
+                  const indentStep = Math.max(8, avgH * 1.15);
+                  const formattedCode = boxLines.map(l => {
+                    const lvl = Math.max(0, Math.round((l.minX - baseX) / indentStep));
+                    return '    '.repeat(lvl) + l.text.trim();
+                  });
+                  structuredEntries.push({
+                    kind: 'block',
+                    y: box.y1,
+                    text: `\n\`\`\`python\n${formattedCode.join('\n')}\n\`\`\`\n`
+                  });
+                }
+              }
+            }
+          }
+        }
+
+        // 3) 剩余未归入表格/代码框的普通矢量文字按 Y 坐标分行，并自动合并 PDF 软折行（避免 "表示运\n动状态" 或 "“绿\n”"）
+        const remainItems = rawItems.filter((_, idx) => !consumedTextIdx.has(idx));
+        const rawTextLines = joinItemsToLines(remainItems);
+        const textEntries = [];
+        const isParaStartLine = (s) =>
+          /^(?:例\s*\d+|变式\s*\d*|练习\s*\d*|习题\s*\d*|思考\s*\d*|训练\s*\d*|真题\s*\d*|解析\s*[:：]|答案\s*[:：]|说明\s*[:：]|注意\s*[:：]|提示\s*[:：]|第[一二三四五六七八九十\d]+[讲章节题]|[一二三四五六七八九十]+[、.．]|\d+\s*[.．、]|[A-D]\s*[.．、]|[①-⑩]\s*[\u4e00-\u9fff]|[-*•]\s+)/.test(s);
+        const visW = (s) => { let w = 0; for (const ch of Array.from(s)) w += ch.charCodeAt(0) > 127 ? 2 : 1; return w; };
+        for (const ln of rawTextLines) {
+          const ct = ln.text.trim();
+          const prev = textEntries[textEntries.length - 1];
+          if (prev && Math.abs(prev.lastY - ln.y) <= Math.max(prev.h, ln.h) * 2.1) {
+            const pt = prev.text.trim();
+            const isLonePunct = /^[”’"）)》】、，。！？；：]+$/.test(ct);
+            const prevEndsTerm = /[。！？：:）)》】]$/.test(pt);
+            const prevIsMultiOpt = /(?:^|\s)A\s*[.．、].+\s+B\s*[.．、]/.test(pt);
+            const prevIsShortTitle = /^(?:\d+\s*[.．、]|[一二三四五六七八九十]+[、.．])/.test(pt) && visW(pt) <= 44 && !/[，,；;。！？]/.test(pt);
+            if (isLonePunct || (!prevEndsTerm && !prevIsMultiOpt && !prevIsShortTitle && (visW(pt) >= 24 || /[，,、；“（(]$/.test(pt)) && !isParaStartLine(ct))) {
+              const lastCh = pt[pt.length - 1] || '';
+              const firstCh = ct[0] || '';
+              const sep = isLonePunct
+                ? ''
+                : ((/[A-Za-z0-9]/.test(lastCh) && /[A-Za-z0-9\u4e00-\u9fff]/.test(firstCh)) || (/[\u4e00-\u9fff]/.test(lastCh) && /[A-Za-z0-9]/.test(firstCh)) ? ' ' : '');
+              prev.text = pt + sep + ct;
+              prev.lastY = ln.y;
+              continue;
+            }
+          }
+          textEntries.push({ kind: 'text', y: ln.y, lastY: ln.y, h: ln.h, text: ct });
+        }
+
+        // 4) 将普通文字、表格/代码框与配图严格按 PDF 纵向位置从上到下合并
+        const merged = [...textEntries, ...structuredEntries, ...extractedFigs].sort((a, b) => b.y - a.y);
+        let figDisplayIdx = 0;
+        const mergedLines = merged.map(entry => {
+          if (entry.kind === 'image') {
+            figDisplayIdx++;
+            return `\n![配图${figDisplayIdx}|${entry.widthPct}%](asset:${entry.figId})\n`;
+          }
+          return entry.text;
+        });
+
+        const rawExtracted = mergedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        if (!rawExtracted) {
+          return { emptyScan: true, markdown: '', assets: {}, structuredCount: 0, figCount: 0 };
+        }
+        const extracted = autoFormatPythonBlocksFrontend(rawExtracted).text;
+        return {
+          emptyScan: false,
+          markdown: extracted,
+          assets: extractedAssets,
+          structuredCount: structuredEntries.length,
+          figCount: extractedFigs.length
+        };
+    }
+
+    // 直接从当前 PDF 页面读取矢量文字层 + 内嵌配图，按原始上下顺序复制到右侧编辑器（无需重新调用大模型）
+    document.getElementById('vis-extract-to-right').addEventListener('click', async () => {
+      const useOrig = leftSource === 'orig' && Boolean(origDoc);
+      const activeDoc = useOrig ? origDoc : doc;
+      const activePg = useOrig ? Math.max(1, Math.min(origTotalPages, origPage)) : curPage;
+      if (!activeDoc || busy) return;
+      try {
+        if (editorEl.value.trim() && !confirm('右侧编辑器当前已有内容，是否用左侧页面提取的文字和配图覆盖？')) {
+          return;
+        }
+        const res = await extractVectorPageContent(activeDoc, activePg, curPage);
+        if (res.emptyScan || !res.markdown) {
+          toastFn('该页面是纯扫描图片（不含矢量文字层或独立配图），请点击「🤖 大模型识别本页」');
+          return;
+        }
+        const pageAssets = getPageAssets(curPage);
+        Object.assign(pageAssets, res.assets || {});
+        renderAssetsBar();
+        applyMarkdownText(res.markdown);
+        toastFn(`✓ 已将第 ${activePg} 页文字、${res.structuredCount} 个表格/代码框与 ${res.figCount} 张配图复制到右侧`);
+      } catch (err) {
+        toastFn(`读取本页内容失败：${err.message}`);
+      }
+    });
+
+    // 页面智能整理弹窗：把后页内容往前移动填补页尾空白，并尽量保持同一道题与代码在同一页内
+    document.getElementById('vis-reflow-pages').addEventListener('click', () => {
+      if (!doc || busy) return;
+      if (totalPages < 2) return toastFn('当前 PDF 仅 1 页，无需跨页整理');
+
+      if (editorEl.value && editorEl.value.trim()) {
+        mdByPage[curPage] = editorEl.value;
+      }
+
+      const defaultStart = curPage;
+      const defaultEnd = Math.min(totalPages, curPage + 1);
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-backdrop';
+      overlay.style.zIndex = '255';
+      overlay.innerHTML = `
+        <div class="modal-card" style="max-width:540px;width:94vw;padding:18px 20px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+            <div style="font-size:16px;font-weight:800;color:var(--text-primary);">📐 页面智能整理（消除空行 & 整题防拆页）</div>
+            <button type="button" class="btn" id="rf-close" style="padding:3px 9px;font-size:12px;">✕</button>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;margin-bottom:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:9px 12px;">
+            将选定页码范围内的内容连贯重排：自动把后页内容往前移动填满页尾空白、拼接跨页截断的 Python 代码块，并尽量让同一道题的题干与代码完整显示在同一页内。<br/>
+            <span style="color:#0369a1;">💡 范围内已转写为矢量文字的页面会自动读取，无需逐页手动复制到右侧。</span>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <span style="font-size:12.5px;font-weight:700;">整理范围：第</span>
+            <input id="rf-start" type="number" min="1" max="${totalPages}" value="${defaultStart}" style="width:68px;padding:4px 8px;border:1px solid var(--border-subtle);border-radius:7px;font-size:13px;font-weight:700;text-align:center;" />
+            <span style="font-size:12.5px;font-weight:700;">页 到 第</span>
+            <input id="rf-end" type="number" min="1" max="${totalPages}" value="${defaultEnd}" style="width:68px;padding:4px 8px;border:1px solid var(--border-subtle);border-radius:7px;font-size:13px;font-weight:700;text-align:center;" />
+            <span style="font-size:12.5px;color:var(--text-muted);">页（共 ${totalPages} 页）</span>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+            <span style="font-size:12px;color:var(--text-muted);">快捷选择：</span>
+            <button type="button" class="btn" id="rf-q-next1" style="padding:3px 9px;font-size:11.5px;">合并当前页+后1页 (${curPage}~${Math.min(totalPages, curPage + 1)})</button>
+            <button type="button" class="btn" id="rf-q-next2" style="padding:3px 9px;font-size:11.5px;">当前页+后2页 (${curPage}~${Math.min(totalPages, curPage + 2)})</button>
+            <button type="button" class="btn" id="rf-q-tail" style="padding:3px 9px;font-size:11.5px;">当前页到末页 (${curPage}~${totalPages})</button>
+            <button type="button" class="btn" id="rf-q-all" style="padding:3px 9px;font-size:11.5px;">全本 (1~${totalPages})</button>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;font-size:12.5px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="rf-keep-q" checked />
+              <span><strong>尽量保持同一道题与代码在同一页内</strong>（当前页放不下整题时，整题移至下一页开头）</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="rf-merge-code" checked />
+              <span><strong>自动拼接跨页截断的 Python 代码块</strong>（上一页末尾代码与下一页开头代码自动合并）</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;">
+              <strong>配图尺寸控制：</strong>
+              <select id="rf-img-maxw" style="padding:3px 8px;border:1px solid var(--border-subtle);border-radius:7px;font-size:12px;background:#fff;">
+                <option value="35">紧凑（流程图≤35%，宽图自动放大）</option>
+                <option value="42" selected>智能比例（流程图≤42%，宽图≤84%·推荐）</option>
+                <option value="55">偏大（流程图≤55%，宽图≤84%）</option>
+                <option value="0">保持原图宽度（仅自动限高）</option>
+              </select>
+            </label>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px;font-size:12.5px;">
+            <strong>保存方式：</strong>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="rf-save-mode" value="overwrite" checked /> 覆盖更新当前 PDF
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="rf-save-mode" value="copy" /> 另存为整理版副本
+            </label>
+          </div>
+
+          <div id="rf-progress" style="display:none;font-size:12px;color:#0369a1;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:7px 10px;margin-bottom:10px;"></div>
+
+          <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn" id="rf-cancel">取消</button>
+            <button type="button" class="btn btn-eb" id="rf-run">📐 开始整理并重排</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const startIn = overlay.querySelector('#rf-start');
+      const endIn = overlay.querySelector('#rf-end');
+      const progEl = overlay.querySelector('#rf-progress');
+      const runBtn = overlay.querySelector('#rf-run');
+      const closeOv = () => overlay.remove();
+
+      overlay.querySelector('#rf-close').addEventListener('click', closeOv);
+      overlay.querySelector('#rf-cancel').addEventListener('click', closeOv);
+      overlay.addEventListener('click', (e) => { if (e.target === overlay && !busy) closeOv(); });
+
+      overlay.querySelector('#rf-q-next1').addEventListener('click', () => { startIn.value = String(curPage); endIn.value = String(Math.min(totalPages, curPage + 1)); });
+      overlay.querySelector('#rf-q-next2').addEventListener('click', () => { startIn.value = String(curPage); endIn.value = String(Math.min(totalPages, curPage + 2)); });
+      overlay.querySelector('#rf-q-tail').addEventListener('click', () => { startIn.value = String(curPage); endIn.value = String(totalPages); });
+      overlay.querySelector('#rf-q-all').addEventListener('click', () => { startIn.value = '1'; endIn.value = String(totalPages); });
+
+      runBtn.addEventListener('click', async () => {
+        if (busy) return;
+        const sPg = Math.max(1, Math.min(totalPages, Math.floor(Number(startIn.value) || curPage)));
+        const ePg = Math.max(1, Math.min(totalPages, Math.floor(Number(endIn.value) || totalPages)));
+        if (ePg <= sPg) {
+          toastFn('请至少选择 2 页连续页码进行整理（结束页需大于起始页）');
+          return;
+        }
+        const keepQuestionTogether = Boolean(overlay.querySelector('#rf-keep-q')?.checked);
+        const mergeSplitCode = Boolean(overlay.querySelector('#rf-merge-code')?.checked);
+        const maxImageWidthPct = Number(overlay.querySelector('#rf-img-maxw')?.value) || 0;
+        const rfSaveMode = overlay.querySelector('input[name="rf-save-mode"]:checked')?.value || 'overwrite';
+
+        busy = true;
+        runBtn.disabled = true;
+        progEl.style.display = 'block';
+        progEl.style.color = '#0369a1';
+        progEl.style.background = '#eff6ff';
+        progEl.style.borderColor = '#bfdbfe';
+        updateVisionStatus();
+
+        try {
+          const payloadMd = {};
+          const payloadAssets = {};
+          const scanOnlyPages = [];
+
+          for (let p = sPg; p <= ePg; p++) {
+            const existingMd = String(mdByPage[p] || '').trim();
+            if (existingMd) {
+              payloadMd[String(p)] = existingMd;
+              payloadAssets[String(p)] = getPageAssets(p);
+            } else {
+              progEl.textContent = `正在自动读取第 ${p} / ${ePg} 页的矢量文字、代码块与配图...`;
+              const ext = await extractVectorPageContent(doc, p, p);
+              if (ext.emptyScan || !ext.markdown) {
+                scanOnlyPages.push(p);
+              } else {
+                payloadMd[String(p)] = ext.markdown;
+                payloadAssets[String(p)] = ext.assets || {};
+              }
+            }
+          }
+
+          if (scanOnlyPages.length > 0) {
+            progEl.style.color = '#9a3412';
+            progEl.style.background = '#fff7ed';
+            progEl.style.borderColor = '#fdba74';
+            progEl.textContent = `⚠️ 第 ${scanOnlyPages.join('、')} 页尚未转写为矢量文字（仍是扫描图片），无法直接整理。请先用「大模型识别」转写这些页面，或缩小整理范围。`;
+            return;
+          }
+
+          progEl.textContent = `正在智能整理第 ${sPg} ~ ${ePg} 页并重新生成高清矢量 PDF...`;
+          const reflowEndpoint = kind === 'book'
+            ? `/api/ebooks/books/${item.id}/reflow-pages`
+            : `/api/ebooks/generated/${item.id}/reflow-pages`;
+
+          const res = await api(reflowEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              startPage: sPg,
+              endPage: ePg,
+              markdownByPage: payloadMd,
+              assetsByPage: payloadAssets,
+              fontId: selectedFontId,
+              baseFontSize,
+              keepQuestionTogether,
+              mergeSplitCode,
+              maxImageWidthPct,
+              saveMode: rfSaveMode,
+              newTitle: `${item.title}（页面整理版）`
+            })
+          });
+
+          if (rfSaveMode === 'copy') {
+            await refreshCoreData();
+            renderShell();
+            closeOv();
+            toastFn(`✓ 已另存为整理版副本（第 ${sPg}~${ePg} 页整理为 ${res.newRangeCount} 页，全书共 ${res.totalPages} 页）`);
+            return;
+          }
+
+          const savedObj = kind === 'book' ? res.book : res.item;
+          if (savedObj) {
+            item.file_path = savedObj.file_path;
+            item.page_count = savedObj.page_count;
+            item.file_size = savedObj.file_size;
+            item.updated_at = savedObj.updated_at;
+          }
+          if (kind === 'book') invalidateBookPdfCache(item.id);
+
+          for (const k of Object.keys(mdByPage)) delete mdByPage[k];
+          for (const k of Object.keys(assetsByPage)) delete assetsByPage[k];
+          if (res.draft && res.draft.markdownByPage) {
+            for (const [k, v] of Object.entries(res.draft.markdownByPage)) {
+              const pn = Number(k);
+              if (pn >= 1 && typeof v === 'string' && v.trim()) mdByPage[pn] = v;
+            }
+          }
+          if (res.draft && res.draft.assetsByPage) {
+            for (const [k, v] of Object.entries(res.draft.assetsByPage)) {
+              const pn = Number(k);
+              if (pn >= 1 && v && typeof v === 'object') assetsByPage[pn] = v;
+            }
+          }
+
+          const pdfjs = await getPdfJs();
+          if (doc) {
+            try { doc.destroy(); } catch (_) {}
+            doc = null;
+          }
+          const nextVer = encodeURIComponent(item.file_path || Date.now());
+          const nextPdfUrl = kind === 'book'
+            ? `/api/ebooks/books/${item.id}/file?v=${nextVer}`
+            : `/api/ebooks/generated/${item.id}/file?v=${nextVer}`;
+          doc = await pdfjs.getDocument(pdfDocParams(nextPdfUrl)).promise;
+          totalPages = doc.numPages || res.totalPages || totalPages;
+          pgInputEl.max = String(totalPages);
+          const pgTotalEl = document.getElementById('vis-pg-total');
+          if (pgTotalEl) pgTotalEl.textContent = `/ ${totalPages} 页`;
+          curPage = Math.max(1, Math.min(totalPages, sPg));
+          await loadOriginalDocIfAvailable();
+          leftSource = 'current';
+          await renderLeftPage();
+          await refreshCoreData();
+          renderShell();
+          closeOv();
+          const pfCount = Array.isArray(res.pendingFigures) ? res.pendingFigures.length : 0;
+          toastFn(`✓ 页面整理完成！第 ${sPg}~${ePg} 页（原 ${res.oldRangeCount} 页）已紧凑整理为 ${res.newRangeCount} 页${pfCount ? `，保留了 ${pfCount} 处待补配图提醒` : ''}`);
+        } catch (err) {
+          progEl.style.color = '#b91c1c';
+          progEl.style.background = '#fef2f2';
+          progEl.style.borderColor = '#fecaca';
+          progEl.textContent = `整理失败：${err.message}`;
+        } finally {
+          busy = false;
+          runBtn.disabled = false;
+          updateVisionStatus();
+        }
+      });
+    });
+
+    // 一键全本大模型识别 + 智能整理分页（流程图/插图自动保留“待补配图”提示与原稿页码，供后续手动补全）
+    document.getElementById('vis-all-transcribe-reflow').addEventListener('click', () => {
+      if (!doc || busy) return;
+      if (!visionCfg || !visionCfg.hasApiKey) {
+        cfgPanelEl.style.display = 'block';
+        toastFn('请先在上方填写并保存视觉大模型 API Key（DASHSCOPE_API_KEY）');
+        return;
+      }
+      if (editorEl.value && editorEl.value.trim()) {
+        mdByPage[curPage] = editorEl.value;
+      }
+
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-backdrop';
+      overlay.style.zIndex = '255';
+      overlay.innerHTML = `
+        <div class="modal-card" style="max-width:560px;width:94vw;padding:18px 20px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+            <div style="font-size:16px;font-weight:800;color:var(--text-primary);">🚀 大模型识别所有页面并智能整理</div>
+            <button type="button" class="btn" id="ar-close" style="padding:3px 9px;font-size:12px;">✕</button>
+          </div>
+          <div style="font-size:12.5px;color:var(--text-secondary);line-height:1.65;margin-bottom:12px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:10px;padding:9px 12px;">
+            <strong>全自动三步流程：</strong><br/>
+            1️⃣ 依次调用视觉大模型（<code>${esc(visionCfg.model || 'qwen3.8-flash')}</code>）精准识别范围内所有页面的文字、Python 代码与表格；<br/>
+            2️⃣ 自动智能整理分页：前移填补空行、拼接跨页代码、尽量保持同一道题与代码在同一页内；<br/>
+            3️⃣ 检测到流程图/插图时自动在 PDF 与右侧编辑器保留<strong>「待补配图（含原稿页码）」提示框</strong>，并在顶部生成一键跳转清单，方便你后续快速手动框选补图。
+          </div>
+
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <span style="font-size:12.5px;font-weight:700;">识别并整理范围：第</span>
+            <input id="ar-start" type="number" min="1" max="${totalPages}" value="1" style="width:68px;padding:4px 8px;border:1px solid var(--border-subtle);border-radius:7px;font-size:13px;font-weight:700;text-align:center;" />
+            <span style="font-size:12.5px;font-weight:700;">页 到 第</span>
+            <input id="ar-end" type="number" min="1" max="${totalPages}" value="${totalPages}" style="width:68px;padding:4px 8px;border:1px solid var(--border-subtle);border-radius:7px;font-size:13px;font-weight:700;text-align:center;" />
+            <span style="font-size:12.5px;color:var(--text-muted);">页（共 ${totalPages} 页）</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;font-size:12.5px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="ar-skip-done" checked />
+              <span><strong>跳过右侧已有文字的页面</strong>（避免对已识别页面重复调用大模型）</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="ar-auto-reflow" checked />
+              <span><strong>识别完成后自动智能整理并保存纯矢量 PDF</strong>（整题防拆页 + 拼接跨页代码 + 保留待补配图提示）</span>
+            </label>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px;font-size:12.5px;">
+            <strong>保存方式：</strong>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="ar-save-mode" value="overwrite" checked /> 覆盖更新当前 PDF（自动保留原稿底页）
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+              <input type="radio" name="ar-save-mode" value="copy" /> 另存为新副本
+            </label>
+          </div>
+
+          <div id="ar-prog-wrap" style="display:none;margin-bottom:10px;">
+            <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin-bottom:6px;">
+              <div id="ar-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#7c3aed,#2563eb);transition:width 0.25s ease;"></div>
+            </div>
+            <div id="ar-prog-msg" style="font-size:12px;color:#1d4ed8;font-weight:600;">准备开始...</div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn" id="ar-stop" style="display:none;background:#fee2e2;border-color:#fca5a5;color:#b91c1c;">⏹ 中途停止</button>
+            <button type="button" class="btn" id="ar-cancel">取消</button>
+            <button type="button" class="btn btn-eb" id="ar-run" style="background:linear-gradient(135deg,#7c3aed,#2563eb);border-color:#6d28d9;">🚀 开始全本识别并整理</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+
+      const startIn = overlay.querySelector('#ar-start');
+      const endIn = overlay.querySelector('#ar-end');
+      const progWrap = overlay.querySelector('#ar-prog-wrap');
+      const progBar = overlay.querySelector('#ar-prog-bar');
+      const progMsg = overlay.querySelector('#ar-prog-msg');
+      const runBtn = overlay.querySelector('#ar-run');
+      const stopBtn = overlay.querySelector('#ar-stop');
+      const cancelBtn = overlay.querySelector('#ar-cancel');
+      const closeBtn = overlay.querySelector('#ar-close');
+      let stopRequested = false;
+
+      const closeOv = () => { if (!busy) overlay.remove(); };
+      closeBtn.addEventListener('click', closeOv);
+      cancelBtn.addEventListener('click', closeOv);
+      overlay.addEventListener('click', (e) => { if (e.target === overlay && !busy) closeOv(); });
+      stopBtn.addEventListener('click', () => {
+        stopRequested = true;
+        stopBtn.disabled = true;
+        progMsg.textContent = '正在停止当前任务（已识别页面的文字会保留）...';
+      });
+
+      runBtn.addEventListener('click', async () => {
+        if (busy) return;
+        const sPg = Math.max(1, Math.min(totalPages, Math.floor(Number(startIn.value) || 1)));
+        const ePg = Math.max(sPg, Math.min(totalPages, Math.floor(Number(endIn.value) || totalPages)));
+        const skipDone = Boolean(overlay.querySelector('#ar-skip-done')?.checked);
+        const autoReflow = Boolean(overlay.querySelector('#ar-auto-reflow')?.checked);
+        const arSaveMode = overlay.querySelector('input[name="ar-save-mode"]:checked')?.value || 'overwrite';
+
+        busy = true;
+        stopRequested = false;
+        runBtn.disabled = true;
+        cancelBtn.style.display = 'none';
+        stopBtn.style.display = '';
+        stopBtn.disabled = false;
+        progWrap.style.display = 'block';
+        progBar.style.width = '2%';
+        updateVisionStatus();
+
+        const totalWork = ePg - sPg + 1;
+        let doneCount = 0;
+        let recognizedCount = 0;
+        let skippedCount = 0;
+        const failedPages = [];
+
+        try {
+          for (let p = sPg; p <= ePg; p++) {
+            if (stopRequested) break;
+            if (skipDone && mdByPage[p] && mdByPage[p].trim()) {
+              skippedCount++;
+              doneCount++;
+              progBar.style.width = `${Math.round((doneCount / (totalWork + 1)) * 100)}%`;
+              progMsg.textContent = `第 ${p} 页已有草稿，已跳过（${doneCount}/${totalWork}）`;
+              continue;
+            }
+
+            progMsg.textContent = `🤖 正在用大模型识别第 ${p} / ${ePg} 页（已完成 ${doneCount}/${totalWork}）...`;
+            let ok = false;
+            let lastErr = '';
+            for (let attempt = 1; attempt <= 2; attempt++) {
+              if (stopRequested) break;
+              try {
+                const imgUrl = await renderPageForVision(p, false);
+                const trRes = await api('/api/ebooks/vision/transcribe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ imageDataUrl: imgUrl })
+                });
+                mdByPage[p] = trRes.markdown || '';
+                ok = true;
+                recognizedCount++;
+                break;
+              } catch (err) {
+                lastErr = err.message || '识别失败';
+                if (attempt === 1 && !stopRequested) {
+                  progMsg.textContent = `第 ${p} 页识别重试中（${lastErr}）...`;
+                }
+              }
+            }
+            if (!ok && !stopRequested) {
+              failedPages.push({ page: p, err: lastErr });
+            }
+            doneCount++;
+            progBar.style.width = `${Math.round((doneCount / (totalWork + 1)) * 100)}%`;
+            if (p === curPage) syncEditorWithPage();
+            else updateVisionStatus();
+          }
+
+          if (stopRequested) {
+            progMsg.style.color = '#9a3412';
+            progMsg.textContent = `已停止：成功识别 ${recognizedCount} 页（跳过 ${skippedCount} 页），已识别内容已保留在编辑器中。`;
+            syncEditorWithPage();
+            return;
+          }
+
+          if (failedPages.length > 0) {
+            progMsg.style.color = '#b91c1c';
+            progMsg.textContent = `⚠️ 第 ${failedPages.map(f => f.page).join('、')} 页识别失败（${failedPages[0].err}），已跳过自动整理，请检查失败页后重试。`;
+            syncEditorWithPage();
+            return;
+          }
+
+          if (!autoReflow) {
+            progBar.style.width = '100%';
+            syncEditorWithPage();
+            overlay.remove();
+            toastFn(`✓ 已完成第 ${sPg}~${ePg} 页大模型识别（新识别 ${recognizedCount} 页，跳过 ${skippedCount} 页）`);
+            return;
+          }
+
+          // 阶段 2：全自动智能整理分页 + 保留待补配图提示框
+          progMsg.textContent = `📐 全部 ${totalWork} 页识别完成！正在智能整理分页并生成纯矢量高清 PDF...`;
+          progBar.style.width = '92%';
+
+          const payloadMd = {};
+          const payloadAssets = {};
+          for (let p = sPg; p <= ePg; p++) {
+            payloadMd[String(p)] = String(mdByPage[p] || '').trim();
+            payloadAssets[String(p)] = getPageAssets(p);
+          }
+
+          const reflowEndpoint = kind === 'book'
+            ? `/api/ebooks/books/${item.id}/reflow-pages`
+            : `/api/ebooks/generated/${item.id}/reflow-pages`;
+
+          const res = await api(reflowEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              startPage: sPg,
+              endPage: ePg,
+              markdownByPage: payloadMd,
+              assetsByPage: payloadAssets,
+              fontId: selectedFontId,
+              baseFontSize,
+              keepQuestionTogether: true,
+              mergeSplitCode: true,
+              keepFigureHints: true,
+              maxImageWidthPct: 42,
+              saveMode: arSaveMode,
+              newTitle: `${item.title}（全本纯矢量整理版）`
+            })
+          });
+
+          progBar.style.width = '100%';
+
+          if (arSaveMode === 'copy') {
+            await refreshCoreData();
+            renderShell();
+            overlay.remove();
+            const pfLen = Array.isArray(res.pendingFigures) ? res.pendingFigures.length : 0;
+            toastFn(`✓ 全本识别并整理已另存为副本（原 ${res.oldRangeCount} 页 → ${res.newRangeCount} 页${pfLen ? `，${pfLen} 处配图待补` : ''}）`);
+            return;
+          }
+
+          const savedObj = kind === 'book' ? res.book : res.item;
+          if (savedObj) {
+            item.file_path = savedObj.file_path;
+            item.page_count = savedObj.page_count;
+            item.file_size = savedObj.file_size;
+            item.updated_at = savedObj.updated_at;
+          }
+          if (kind === 'book') invalidateBookPdfCache(item.id);
+
+          for (const k of Object.keys(mdByPage)) delete mdByPage[k];
+          for (const k of Object.keys(assetsByPage)) delete assetsByPage[k];
+          if (res.draft && res.draft.markdownByPage) {
+            for (const [k, v] of Object.entries(res.draft.markdownByPage)) {
+              const pn = Number(k);
+              if (pn >= 1 && typeof v === 'string' && v.trim()) mdByPage[pn] = v;
+            }
+          }
+          if (res.draft && res.draft.assetsByPage) {
+            for (const [k, v] of Object.entries(res.draft.assetsByPage)) {
+              const pn = Number(k);
+              if (pn >= 1 && v && typeof v === 'object') assetsByPage[pn] = v;
+            }
+          }
+
+          const pdfjs = await getPdfJs();
+          if (doc) {
+            try { doc.destroy(); } catch (_) {}
+            doc = null;
+          }
+          const nextVer = encodeURIComponent(item.file_path || Date.now());
+          const nextPdfUrl = kind === 'book'
+            ? `/api/ebooks/books/${item.id}/file?v=${nextVer}`
+            : `/api/ebooks/generated/${item.id}/file?v=${nextVer}`;
+          doc = await pdfjs.getDocument(pdfDocParams(nextPdfUrl)).promise;
+          totalPages = doc.numPages || res.totalPages || totalPages;
+          pgInputEl.max = String(totalPages);
+          const pgTotalEl = document.getElementById('vis-pg-total');
+          if (pgTotalEl) pgTotalEl.textContent = `/ ${totalPages} 页`;
+          curPage = Math.max(1, Math.min(totalPages, sPg));
+          await loadOriginalDocIfAvailable();
+          leftSource = 'current';
+          await renderLeftPage();
+          await refreshCoreData();
+          renderShell();
+          overlay.remove();
+
+          const pfList = Array.isArray(res.pendingFigures) ? res.pendingFigures : [];
+          if (pfList.length > 0) {
+            toastFn(`✓ 全本识别并整理完成（原 ${res.oldRangeCount} 页 → ${res.newRangeCount} 页）！检测到 ${pfList.length} 处待补配图，请点上方黄色提示条快速切原稿补图`);
+          } else {
+            toastFn(`✓ 全本识别并整理完成！第 ${sPg}~${ePg} 页（原 ${res.oldRangeCount} 页）已紧凑重排为 ${res.newRangeCount} 页`);
+          }
+        } catch (err) {
+          progMsg.style.color = '#b91c1c';
+          progMsg.textContent = `处理失败：${err.message}`;
+        } finally {
+          busy = false;
+          runBtn.disabled = false;
+          stopBtn.style.display = 'none';
+          cancelBtn.style.display = '';
+          updateVisionStatus();
+        }
+      });
+    });
+
+    document.getElementById('vis-orig-prev').addEventListener('click', () => {
+      if (origDoc && origPage > 1 && !busy) { origPage--; renderLeftPage(); }
+    });
+    document.getElementById('vis-orig-next').addEventListener('click', () => {
+      if (origDoc && origPage < origTotalPages && !busy) { origPage++; renderLeftPage(); }
+    });
+
     document.getElementById('vis-zout').addEventListener('click', () => { zoom = Math.max(0.5, +(zoom - 0.15).toFixed(2)); renderLeftPage(); });
     document.getElementById('vis-zin').addEventListener('click', () => { zoom = Math.min(2.2, +(zoom + 0.15).toFixed(2)); renderLeftPage(); });
-    document.getElementById('vis-prev').addEventListener('click', () => { if (curPage > 1 && !busy) { curPage--; renderLeftPage(); } });
-    document.getElementById('vis-next').addEventListener('click', () => { if (curPage < totalPages && !busy) { curPage++; renderLeftPage(); } });
+    document.getElementById('vis-prev').addEventListener('click', () => {
+      if (curPage > 1 && !busy) {
+        curPage--;
+        if (origDoc && leftSource === 'current') origPage = Math.max(1, Math.min(origTotalPages, curPage));
+        renderLeftPage();
+      }
+    });
+    document.getElementById('vis-next').addEventListener('click', () => {
+      if (curPage < totalPages && !busy) {
+        curPage++;
+        if (origDoc && leftSource === 'current') origPage = Math.max(1, Math.min(origTotalPages, curPage));
+        renderLeftPage();
+      }
+    });
     pgInputEl.addEventListener('change', () => {
       if (busy) return;
       const p = Math.max(1, Math.min(totalPages, Math.floor(Number(pgInputEl.value) || 1)));
-      if (p !== curPage) { curPage = p; renderLeftPage(); }
+      if (p !== curPage) {
+        curPage = p;
+        if (origDoc && leftSource === 'current') origPage = Math.max(1, Math.min(origTotalPages, curPage));
+        renderLeftPage();
+      }
+    });
+
+    // 直接从当前 PDF 删除当前页（不关闭弹窗，不影响保留原稿，自动顺移后续已转写页码）
+    delPageBtn.addEventListener('click', async () => {
+      if (!doc || busy) return;
+      if (totalPages <= 1) {
+        toastFn('只剩 1 页，不能删除全部页面');
+        return;
+      }
+      if (!confirm(`确认从当前 PDF 中删除第 ${curPage} 页（删除后剩余 ${totalPages - 1} 页）？\n（不会影响「保留原稿」底页）`)) {
+        return;
+      }
+
+      busy = true;
+      const oldHtml = delPageBtn.innerHTML;
+      delPageBtn.innerHTML = `<span class="eb-spinner"></span> 删除中...`;
+      updateVisionStatus();
+
+      try {
+        const delPg = curPage;
+        let coverData = '';
+        if (delPg === 1 && totalPages >= 2) {
+          coverData = await renderPdfPageThumb(doc, 2, 200);
+        }
+        const delEndpoint = kind === 'book'
+          ? `/api/ebooks/books/${item.id}/delete-pages`
+          : `/api/ebooks/generated/${item.id}/delete-pages`;
+        const res = await api(delEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            deletePages: [delPg],
+            saveMode: 'overwrite',
+            cover_data: coverData
+          })
+        });
+
+        const savedObj = kind === 'book' ? res.book : res.item;
+        if (savedObj) {
+          item.file_path = savedObj.file_path;
+          item.page_count = savedObj.page_count;
+          item.file_size = savedObj.file_size;
+          item.updated_at = savedObj.updated_at;
+        }
+        if (kind === 'book') invalidateBookPdfCache(item.id);
+
+        // 顺移内存中后续页码的转写文字、配图与已替换标记
+        const shiftMap = (obj) => {
+          const next = {};
+          for (const [k, v] of Object.entries(obj)) {
+            const p = Number(k);
+            if (p < delPg) next[p] = v;
+            else if (p > delPg) next[p - 1] = v;
+          }
+          for (const k of Object.keys(obj)) delete obj[k];
+          Object.assign(obj, next);
+        };
+        shiftMap(mdByPage);
+        shiftMap(assetsByPage);
+        const nextReplaced = new Set();
+        for (const p of replacedPages) {
+          if (p < delPg) nextReplaced.add(p);
+          else if (p > delPg) nextReplaced.add(p - 1);
+        }
+        replacedPages.clear();
+        for (const p of nextReplaced) replacedPages.add(p);
+
+        const pdfjs = await getPdfJs();
+        if (doc) {
+          try { doc.destroy(); } catch (_) {}
+          doc = null;
+        }
+        const nextVer = encodeURIComponent(item.file_path || Date.now());
+        const nextPdfUrl = kind === 'book'
+          ? `/api/ebooks/books/${item.id}/file?v=${nextVer}`
+          : `/api/ebooks/generated/${item.id}/file?v=${nextVer}`;
+        doc = await pdfjs.getDocument(pdfDocParams(nextPdfUrl)).promise;
+        totalPages = doc.numPages || item.page_count || Math.max(1, totalPages - 1);
+        curPage = Math.max(1, Math.min(totalPages, delPg));
+        pgInputEl.max = String(totalPages);
+        leftSource = 'current';
+        await renderLeftPage();
+
+        await refreshCoreData();
+        renderShell();
+        toastFn(`✓ 已删除第 ${delPg} 页，当前剩余 ${totalPages} 页`);
+      } catch (err) {
+        toastFn(`删除本页失败：${err.message}`);
+      } finally {
+        busy = false;
+        delPageBtn.innerHTML = oldHtml;
+        updateVisionStatus();
+      }
     });
 
     // 编辑 / 预览切换与复制
@@ -4968,7 +7027,7 @@
       viewMode = 'preview';
       document.getElementById('vis-view-preview').classList.add('active');
       document.getElementById('vis-view-edit').classList.remove('active');
-      previewEl.innerHTML = renderSimpleMarkdownHtml(editorEl.value, getPageAssets(curPage));
+      renderPreviewPane();
       editorEl.style.display = 'none';
       previewEl.style.display = '';
     });
@@ -5028,12 +7087,15 @@
         doc = await pdfjs.getDocument(pdfDocParams(nextPdfUrl)).promise;
         totalPages = doc.numPages || item.page_count || totalPages;
         pgInputEl.max = String(totalPages);
+        // 首次覆盖后后端已自动保留原始底稿，加载原稿备份以便后续随时切回框选配图
+        await loadOriginalDocIfAvailable();
+        leftSource = 'current';
         await renderLeftPage();
 
         // 若替换的是第 1 页，顺便刷新后台列表数据与封面
         await refreshCoreData();
         renderShell();
-        toastFn(`✓ 已用新识别的纯矢量页面替换第 ${curPage} 页（左侧已刷新为最新 PDF 效果）`);
+        toastFn(`✓ 已用新识别的纯矢量页面替换第 ${curPage} 页（原稿底页已保留，点「🖼️ 保留原稿」可随时切回截配图）`);
       } catch (err) {
         toastFn(`替换本页失败：${err.message}`);
       } finally {
@@ -5073,6 +7135,49 @@
         }
       }
     });
+    // 一键为选中代码（或整页未加框的 Python 代码段）加框并按逻辑缩进
+    document.getElementById('vis-format-code').addEventListener('click', () => {
+      const curTxt = editorEl.value || '';
+      if (!curTxt.trim()) return toastFn('当前页暂无文字可格式化');
+      const s = editorEl.selectionStart;
+      const e = editorEl.selectionEnd;
+      if (viewMode === 'edit' && Number.isFinite(s) && Number.isFinite(e) && e > s) {
+        const selected = curTxt.slice(s, e);
+        const { indentPy } = autoFormatPythonBlocksFrontend('');
+        const indented = indentPy(selected.replace(/\r\n/g, '\n').split('\n')).join('\n');
+        const wrapped = `\`\`\`python\n${indented}\n\`\`\``;
+        const nextVal = curTxt.slice(0, s) + wrapped + curTxt.slice(e);
+        applyMarkdownText(nextVal);
+        toastFn('✓ 已为选中的 Python 代码加框并按逻辑缩进');
+      } else {
+        const nextVal = autoFormatPythonBlocksFrontend(curTxt).text;
+        applyMarkdownText(nextVal);
+        toastFn('✓ 已自动为本页 Python 代码段加框并按逻辑缩进');
+      }
+    });
+
+    // 一键为编辑框中选中的文字加上实线文字框（> ...）
+    document.getElementById('vis-box-text').addEventListener('click', () => {
+      const curTxt = editorEl.value || '';
+      const s = editorEl.selectionStart;
+      const e = editorEl.selectionEnd;
+      if (viewMode !== 'edit' || !Number.isFinite(s) || !Number.isFinite(e) || e <= s) {
+        toastFn('请先切到「✏️ 编辑文字/表格」并选中要加框的文字');
+        return;
+      }
+      const selected = curTxt.slice(s, e);
+      const boxed = selected
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(l => l.trim() ? (l.trim().startsWith('>') ? l.trim() : `> ${l.trim()}`) : '')
+        .filter(Boolean)
+        .join('\n');
+      const prefix = s > 0 && curTxt[s - 1] !== '\n' ? '\n' : '';
+      const suffix = e < curTxt.length && curTxt[e] !== '\n' ? '\n' : '';
+      applyMarkdownText(curTxt.slice(0, s) + prefix + boxed + suffix + curTxt.slice(e));
+      toastFn('✓ 已为选中文字加上实线边框');
+    });
+
     document.getElementById('vis-copy-md').addEventListener('click', async () => {
       const txt = editorEl.value.trim();
       if (!txt) return toastFn('当前页暂无可复制的文字');
@@ -5105,7 +7210,8 @@
       btn.innerHTML = `<span class="eb-spinner"></span> 大模型识图中...`;
       updateVisionStatus();
       try {
-        const imageDataUrl = await renderPageForVision(curPage);
+        const useOrigForOcr = leftSource === 'orig' && Boolean(origDoc);
+        const imageDataUrl = await renderPageForVision(useOrigForOcr ? origPage : curPage, useOrigForOcr);
         const res = await api('/api/ebooks/vision/transcribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5216,11 +7322,30 @@
     });
 
     try {
-      const [cfgRes, fontRes, pdfjs] = await Promise.all([
+      const draftUrl = kind === 'book'
+        ? `/api/ebooks/books/${item.id}/vision-draft`
+        : `/api/ebooks/generated/${item.id}/vision-draft`;
+      const [cfgRes, fontRes, draftRes, pdfjs] = await Promise.all([
         api('/api/ebooks/vision/config'),
         api('/api/ebooks/ocr/fonts'),
+        api(draftUrl).catch(() => null),
         getPdfJs()
       ]);
+      if (draftRes && typeof draftRes === 'object') {
+        if (draftRes.markdownByPage && typeof draftRes.markdownByPage === 'object') {
+          for (const [k, v] of Object.entries(draftRes.markdownByPage)) {
+            if (typeof v === 'string' && v.trim()) {
+              mdByPage[Number(k)] = v;
+              replacedPages.add(Number(k));
+            }
+          }
+        }
+        if (draftRes.assetsByPage && typeof draftRes.assetsByPage === 'object') {
+          for (const [k, v] of Object.entries(draftRes.assetsByPage)) {
+            if (v && typeof v === 'object') assetsByPage[Number(k)] = { ...v };
+          }
+        }
+      }
       if (cfgRes?.config) {
         visionCfg = cfgRes.config;
         document.getElementById('vis-cfg-url').value = visionCfg.baseUrl || 'https://dashscope.aliyuncs.com/compatible-mode/v1';
@@ -5241,6 +7366,7 @@
       totalPages = doc.numPages || 1;
       curPage = Math.max(1, Math.min(totalPages, curPage));
       pgInputEl.max = String(totalPages);
+      await loadOriginalDocIfAvailable();
       await renderLeftPage();
     } catch (err) {
       stageEl.innerHTML = `<div style="color:#fca5a5;padding:40px;">加载 PDF 失败：${esc(err.message)}</div>`;
@@ -5416,6 +7542,10 @@
       if (doc) {
         try { doc.destroy(); } catch (_) {}
         doc = null;
+      }
+      if (origDoc) {
+        try { origDoc.destroy(); } catch (_) {}
+        origDoc = null;
       }
       closeModal();
     };
@@ -6221,6 +8351,10 @@
       if (doc) {
         try { doc.destroy(); } catch (_) {}
         doc = null;
+      }
+      if (origDoc) {
+        try { origDoc.destroy(); } catch (_) {}
+        origDoc = null;
       }
       closeModal();
     };
